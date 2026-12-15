@@ -10,7 +10,7 @@ namespace Assets.Script {
         [Tooltip("Button action bound to <Pointer>/press (mouse left button, primary touch, pen tip). Leave empty to use a built-in one.")]
         [SerializeField] InputActionReference press;
 
-        [SerializeField] LayerMask blockLayers = ~0;
+        [SerializeField] LayerMask blockLayers = 1 << 10;
 
         [Tooltip("Normal of the plane the board lies on: (0,1,0) for a board on XZ, (0,0,-1) for a board on XY.")]
         [SerializeField] Vector3 boardNormal = Vector3.up;
@@ -105,7 +105,7 @@ namespace Assets.Script {
             Pointer pointer = pressAction.activeControl?.device as Pointer ?? Pointer.current;
             if ( pointer == null ) return;
 
-            Vector2 screenPos = Mouse.current.position.ReadValue();
+            Vector2 screenPos = pointer.position.ReadValue();
 
             //Camera cam = cameraController != null ? cameraController.Camera : Camera.main;
 

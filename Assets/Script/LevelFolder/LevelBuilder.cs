@@ -15,6 +15,8 @@ namespace Assets.Script.LevelFolder {
         readonly GameObject wallPrefab;
         readonly GameObject blockCellPrefab;
         readonly GameObject doorPrefab;
+        // Layer index (not a mask) of the "Block" layer from Tags & Layers. -1 if the layer doesn't exist.
+        static readonly int BlockLayer = LayerMask.NameToLayer("Block");
 
         static readonly MaterialPropertyBlock propertyBlock = new MaterialPropertyBlock();
         static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
@@ -23,9 +25,9 @@ namespace Assets.Script.LevelFolder {
         public readonly List<Block> Blocks = new List<Block>();
         public readonly List<GameObject> Doors = new List<GameObject>();
 
-        public LevelBuilder(LevelSO levelSO, Grid grid, Transform parent = null,
+        public LevelBuilder( LevelSO levelSO, Grid grid, Transform parent = null,
                             GameObject floorPrefab = null, GameObject wallPrefab = null,
-                            GameObject blockCellPrefab = null, GameObject doorPrefab = null) {
+                            GameObject blockCellPrefab = null, GameObject doorPrefab = null ) {
             this.levelSO = levelSO;
             this.grid = grid;
             this.parent = parent != null ? parent : grid != null ? grid.transform : null;
@@ -36,7 +38,7 @@ namespace Assets.Script.LevelFolder {
         }
 
         public void BuildLevel() {
-            if (levelSO == null) {
+            if ( levelSO == null ) {
                 Debug.LogError("LevelBuilder: no LevelSO assigned.");
                 return;
             }
@@ -50,9 +52,9 @@ namespace Assets.Script.LevelFolder {
         }
 
         // World position of a cell's center. Rows/cols outside the board are allowed (used for doors).
-        public Vector3 CellToWorld(int row, int col) {
+        public Vector3 CellToWorld( int row, int col ) {
             int flippedRow = levelSO.maxRows - 1 - row;
-            if (grid != null) {
+            if ( grid != null ) {
                 return grid.GetCellCenterWorld(new Vector3Int(col, flippedRow, 0));
             }
             Vector3 origin = parent != null ? parent.position : Vector3.zero;
@@ -60,13 +62,14 @@ namespace Assets.Script.LevelFolder {
         }
 
         // Board cell (x = col, y = row) under a world position. May be outside the board.
-        public Vector2Int WorldToCell(Vector3 world) {
+        public Vector2Int WorldToCell( Vector3 world ) {
             int col, flippedRow;
-            if (grid != null) {
+            if ( grid != null ) {
                 Vector3Int cell = grid.WorldToCell(world);
                 col = cell.x;
                 flippedRow = cell.y;
-            } else {
+            }
+            else {
                 Vector3 local = world - (parent != null ? parent.position : Vector3.zero);
                 col = Mathf.FloorToInt(local.x);
                 flippedRow = Mathf.FloorToInt(local.z);
@@ -75,9 +78,9 @@ namespace Assets.Script.LevelFolder {
         }
 
         void BuildTiles() {
-            for (int r = 0; r < levelSO.maxRows; r++) {
-                for (int c = 0; c < levelSO.maxCols; c++) {
-                    switch (GetTile(r, c)) {
+            for ( int r = 0; r < levelSO.maxRows; r++ ) {
+                for ( int c = 0; c < levelSO.maxCols; c++ ) {
+                    switch ( GetTile(r, c) ) {
                         case TileTypeId.Empty:
                             break;
                         case TileTypeId.Floor:
@@ -94,9 +97,9 @@ namespace Assets.Script.LevelFolder {
         }
 
         void BuildBlocks() {
-            foreach (var pair in CollectBlockCells()) {
+            foreach ( var pair in CollectBlockCells() ) {
                 BlockData data = FindBlock(pair.Key);
-                if (data == null) continue;
+                if ( data == null ) continue;
 
                 // Cells come in row-major order, so cells[0] is the top-left-most cell of the shape.
                 // The root sits on that anchor cell's center, so snapping the pivot to a cell
@@ -107,12 +110,18 @@ namespace Assets.Script.LevelFolder {
                 var root = new GameObject($"Block_{data.id}_{data.color}");
                 root.transform.SetParent(parent, false);
                 root.transform.position = CellToWorld(anchor.y, anchor.x);
+                if ( BlockLayer >= 0 ) root.layer = BlockLayer;
 
                 Color tint = BlockColorPalette.ToColor(data.color);
-                foreach (var cell in cells) {
+                foreach ( var cell in cells ) {
                     GameObject piece = Spawn(blockCellPrefab, PrimitiveType.Cube, new Vector3(0.9f, 0.6f, 0.9f),
                                              CellToWorld(cell.y, cell.x) + Vector3.up * 0.3f,
                                              $"Cell_{cell.y}_{cell.x}", root.transform);
+                    // A cell must not carry its own Block: the input raycast hits the cell's collider and
+                    // GetComponentInParent would grab that empty Block instead of the root's real one.
+                    foreach ( var stray in piece.GetComponentsInChildren<Block>(true) ) Object.DestroyImmediate(stray);
+                    // The raycast hits the cells' colliders, so they need the Block layer, not just the root.
+                    if ( BlockLayer >= 0 ) SetLayerRecursive(piece, BlockLayer);
                     Tint(piece, tint);
                 }
 
@@ -123,13 +132,13 @@ namespace Assets.Script.LevelFolder {
         }
 
         void BuildDoors() {
-            for (int i = 0; i < levelSO.doors.Count; i++) {
+            for ( int i = 0; i < levelSO.doors.Count; i++ ) {
                 DoorData door = levelSO.doors[i];
                 Color tint = BlockColorPalette.ToColor(door.color);
-                for (int k = 0; k < door.length; k++) {
+                for ( int k = 0; k < door.length; k++ ) {
                     int index = door.start + k;
                     int row, col;
-                    switch (door.side) {
+                    switch ( door.side ) {
                         case BoardSide.Top: row = -1; col = index; break;
                         case BoardSide.Bottom: row = levelSO.maxRows; col = index; break;
                         case BoardSide.Left: row = index; col = -1; break;
@@ -151,14 +160,14 @@ namespace Assets.Script.LevelFolder {
             }
         }
 
-        TileTypeId GetTile(int row, int col) {
+        TileTypeId GetTile( int row, int col ) {
             int i = row * levelSO.maxCols + col;
             return levelSO.tiles != null && i < levelSO.tiles.Length ? (TileTypeId)levelSO.tiles[i] : TileTypeId.Empty;
         }
 
-        BlockData FindBlock(int id) {
-            foreach (var block in levelSO.blocks) {
-                if (block.id == id) return block;
+        BlockData FindBlock( int id ) {
+            foreach ( var block in levelSO.blocks ) {
+                if ( block.id == id ) return block;
             }
             return null;
         }
@@ -166,13 +175,13 @@ namespace Assets.Script.LevelFolder {
         // Cells (x = col, y = row) of every block id painted in blockMap.
         Dictionary<int, List<Vector2Int>> CollectBlockCells() {
             var result = new Dictionary<int, List<Vector2Int>>();
-            if (levelSO.blockMap == null) return result;
-            for (int r = 0; r < levelSO.maxRows; r++) {
-                for (int c = 0; c < levelSO.maxCols; c++) {
+            if ( levelSO.blockMap == null ) return result;
+            for ( int r = 0; r < levelSO.maxRows; r++ ) {
+                for ( int c = 0; c < levelSO.maxCols; c++ ) {
                     int i = r * levelSO.maxCols + c;
                     int id = i < levelSO.blockMap.Length ? levelSO.blockMap[i] : 0;
-                    if (id <= 0) continue;
-                    if (!result.TryGetValue(id, out var cells)) {
+                    if ( id <= 0 ) continue;
+                    if ( !result.TryGetValue(id, out var cells) ) {
                         cells = new List<Vector2Int>();
                         result[id] = cells;
                     }
@@ -182,12 +191,16 @@ namespace Assets.Script.LevelFolder {
             return result;
         }
 
-        static GameObject Spawn(GameObject prefab, PrimitiveType fallback, Vector3 fallbackScale,
-                                Vector3 position, string name, Transform parent) {
+        static GameObject Spawn( GameObject prefab, PrimitiveType fallback, Vector3 fallbackScale,
+                                Vector3 position, string name, Transform parent ) {
             GameObject instance;
-            if (prefab != null) {
-                instance = Object.Instantiate(prefab, position, Quaternion.identity, parent);
-            } else {
+            if ( prefab != null ) {
+                // Keep the prefab's own rotation (a Quad floor is rotated 90° on X to lie flat).
+                instance = Object.Instantiate(prefab, position, prefab.transform.rotation, parent);
+                // Lets you keep a disabled template object in the scene and still get active copies.
+                instance.SetActive(true);
+            }
+            else {
                 instance = GameObject.CreatePrimitive(fallback);
                 instance.transform.SetParent(parent, false);
                 instance.transform.position = position;
@@ -197,8 +210,12 @@ namespace Assets.Script.LevelFolder {
             return instance;
         }
 
-        static void Tint(GameObject target, Color color) {
-            foreach (var renderer in target.GetComponentsInChildren<Renderer>()) {
+        static void SetLayerRecursive( GameObject target, int layer ) {
+            foreach ( var t in target.GetComponentsInChildren<Transform>(true) ) t.gameObject.layer = layer;
+        }
+
+        static void Tint( GameObject target, Color color ) {
+            foreach ( var renderer in target.GetComponentsInChildren<Renderer>() ) {
                 renderer.GetPropertyBlock(propertyBlock);
                 propertyBlock.SetColor(BaseColorId, color); // URP / HDRP Lit
                 propertyBlock.SetColor(ColorId, color);     // Built-in Standard
