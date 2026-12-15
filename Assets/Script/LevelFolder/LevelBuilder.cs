@@ -1,0 +1,209 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Assets.Script.LevelFolder {
+
+    // Spawns a LevelSO onto the board. Row 0 is the top row, col 0 the left column.
+    // The board lies on the XZ plane: with a UnityEngine.Grid, set its Cell Swizzle to XZY.
+    // Without a Grid, cells are 1 unit apart starting at the parent's position.
+    public class LevelBuilder {
+
+        readonly LevelSO levelSO;
+        readonly Grid grid;
+        readonly Transform parent;
+        readonly GameObject floorPrefab;
+        readonly GameObject wallPrefab;
+        readonly GameObject blockCellPrefab;
+        readonly GameObject doorPrefab;
+
+        static readonly MaterialPropertyBlock propertyBlock = new MaterialPropertyBlock();
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        static readonly int ColorId = Shader.PropertyToID("_Color");
+
+        public readonly List<Block> Blocks = new List<Block>();
+        public readonly List<GameObject> Doors = new List<GameObject>();
+
+        public LevelBuilder(LevelSO levelSO, Grid grid, Transform parent = null,
+                            GameObject floorPrefab = null, GameObject wallPrefab = null,
+                            GameObject blockCellPrefab = null, GameObject doorPrefab = null) {
+            this.levelSO = levelSO;
+            this.grid = grid;
+            this.parent = parent != null ? parent : grid != null ? grid.transform : null;
+            this.floorPrefab = floorPrefab;
+            this.wallPrefab = wallPrefab;
+            this.blockCellPrefab = blockCellPrefab;
+            this.doorPrefab = doorPrefab;
+        }
+
+        public void BuildLevel() {
+            if (levelSO == null) {
+                Debug.LogError("LevelBuilder: no LevelSO assigned.");
+                return;
+            }
+
+            Blocks.Clear();
+            Doors.Clear();
+
+            BuildTiles();
+            BuildBlocks();
+            BuildDoors();
+        }
+
+        // World position of a cell's center. Rows/cols outside the board are allowed (used for doors).
+        public Vector3 CellToWorld(int row, int col) {
+            int flippedRow = levelSO.maxRows - 1 - row;
+            if (grid != null) {
+                return grid.GetCellCenterWorld(new Vector3Int(col, flippedRow, 0));
+            }
+            Vector3 origin = parent != null ? parent.position : Vector3.zero;
+            return origin + new Vector3(col + 0.5f, 0f, flippedRow + 0.5f);
+        }
+
+        // Board cell (x = col, y = row) under a world position. May be outside the board.
+        public Vector2Int WorldToCell(Vector3 world) {
+            int col, flippedRow;
+            if (grid != null) {
+                Vector3Int cell = grid.WorldToCell(world);
+                col = cell.x;
+                flippedRow = cell.y;
+            } else {
+                Vector3 local = world - (parent != null ? parent.position : Vector3.zero);
+                col = Mathf.FloorToInt(local.x);
+                flippedRow = Mathf.FloorToInt(local.z);
+            }
+            return new Vector2Int(col, levelSO.maxRows - 1 - flippedRow);
+        }
+
+        void BuildTiles() {
+            for (int r = 0; r < levelSO.maxRows; r++) {
+                for (int c = 0; c < levelSO.maxCols; c++) {
+                    switch (GetTile(r, c)) {
+                        case TileTypeId.Empty:
+                            break;
+                        case TileTypeId.Floor:
+                            Spawn(floorPrefab, PrimitiveType.Cube, new Vector3(1f, 0.1f, 1f),
+                                  CellToWorld(r, c) + Vector3.down * 0.05f, $"Floor_{r}_{c}", parent);
+                            break;
+                        case TileTypeId.Wall:
+                            Spawn(wallPrefab, PrimitiveType.Cube, Vector3.one,
+                                  CellToWorld(r, c) + Vector3.up * 0.5f, $"Wall_{r}_{c}", parent);
+                            break;
+                    }
+                }
+            }
+        }
+
+        void BuildBlocks() {
+            foreach (var pair in CollectBlockCells()) {
+                BlockData data = FindBlock(pair.Key);
+                if (data == null) continue;
+
+                // Cells come in row-major order, so cells[0] is the top-left-most cell of the shape.
+                // The root sits on that anchor cell's center, so snapping the pivot to a cell
+                // snaps the whole shape (an L's average position would fall between cells).
+                List<Vector2Int> cells = pair.Value;
+                Vector2Int anchor = cells[0];
+
+                var root = new GameObject($"Block_{data.id}_{data.color}");
+                root.transform.SetParent(parent, false);
+                root.transform.position = CellToWorld(anchor.y, anchor.x);
+
+                Color tint = BlockColorPalette.ToColor(data.color);
+                foreach (var cell in cells) {
+                    GameObject piece = Spawn(blockCellPrefab, PrimitiveType.Cube, new Vector3(0.9f, 0.6f, 0.9f),
+                                             CellToWorld(cell.y, cell.x) + Vector3.up * 0.3f,
+                                             $"Cell_{cell.y}_{cell.x}", root.transform);
+                    Tint(piece, tint);
+                }
+
+                Block block = root.AddComponent<Block>();
+                block.Initialize(data.id, data.color, data.draggable, cells);
+                Blocks.Add(block);
+            }
+        }
+
+        void BuildDoors() {
+            for (int i = 0; i < levelSO.doors.Count; i++) {
+                DoorData door = levelSO.doors[i];
+                Color tint = BlockColorPalette.ToColor(door.color);
+                for (int k = 0; k < door.length; k++) {
+                    int index = door.start + k;
+                    int row, col;
+                    switch (door.side) {
+                        case BoardSide.Top: row = -1; col = index; break;
+                        case BoardSide.Bottom: row = levelSO.maxRows; col = index; break;
+                        case BoardSide.Left: row = index; col = -1; break;
+                        default: row = index; col = levelSO.maxCols; break;
+                    }
+
+                    bool horizontal = door.side == BoardSide.Top || door.side == BoardSide.Bottom;
+                    Vector3 scale = horizontal ? new Vector3(1f, 0.3f, 0.3f) : new Vector3(0.3f, 0.3f, 1f);
+                    // Pull the door piece back against the board edge instead of the middle of the outer cell.
+                    Vector3 toBoard = (CellToWorld(Mathf.Clamp(row, 0, levelSO.maxRows - 1), Mathf.Clamp(col, 0, levelSO.maxCols - 1))
+                                       - CellToWorld(row, col)) * 0.35f;
+
+                    GameObject piece = Spawn(doorPrefab, PrimitiveType.Cube, scale,
+                                             CellToWorld(row, col) + toBoard + Vector3.up * 0.15f,
+                                             $"Door_{i}_{door.side}_{index}", parent);
+                    Tint(piece, tint);
+                    Doors.Add(piece);
+                }
+            }
+        }
+
+        TileTypeId GetTile(int row, int col) {
+            int i = row * levelSO.maxCols + col;
+            return levelSO.tiles != null && i < levelSO.tiles.Length ? (TileTypeId)levelSO.tiles[i] : TileTypeId.Empty;
+        }
+
+        BlockData FindBlock(int id) {
+            foreach (var block in levelSO.blocks) {
+                if (block.id == id) return block;
+            }
+            return null;
+        }
+
+        // Cells (x = col, y = row) of every block id painted in blockMap.
+        Dictionary<int, List<Vector2Int>> CollectBlockCells() {
+            var result = new Dictionary<int, List<Vector2Int>>();
+            if (levelSO.blockMap == null) return result;
+            for (int r = 0; r < levelSO.maxRows; r++) {
+                for (int c = 0; c < levelSO.maxCols; c++) {
+                    int i = r * levelSO.maxCols + c;
+                    int id = i < levelSO.blockMap.Length ? levelSO.blockMap[i] : 0;
+                    if (id <= 0) continue;
+                    if (!result.TryGetValue(id, out var cells)) {
+                        cells = new List<Vector2Int>();
+                        result[id] = cells;
+                    }
+                    cells.Add(new Vector2Int(c, r));
+                }
+            }
+            return result;
+        }
+
+        static GameObject Spawn(GameObject prefab, PrimitiveType fallback, Vector3 fallbackScale,
+                                Vector3 position, string name, Transform parent) {
+            GameObject instance;
+            if (prefab != null) {
+                instance = Object.Instantiate(prefab, position, Quaternion.identity, parent);
+            } else {
+                instance = GameObject.CreatePrimitive(fallback);
+                instance.transform.SetParent(parent, false);
+                instance.transform.position = position;
+                instance.transform.localScale = fallbackScale;
+            }
+            instance.name = name;
+            return instance;
+        }
+
+        static void Tint(GameObject target, Color color) {
+            foreach (var renderer in target.GetComponentsInChildren<Renderer>()) {
+                renderer.GetPropertyBlock(propertyBlock);
+                propertyBlock.SetColor(BaseColorId, color); // URP / HDRP Lit
+                propertyBlock.SetColor(ColorId, color);     // Built-in Standard
+                renderer.SetPropertyBlock(propertyBlock);
+            }
+        }
+    }
+}
