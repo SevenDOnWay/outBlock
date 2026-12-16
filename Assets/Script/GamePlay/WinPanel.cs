@@ -15,6 +15,8 @@ namespace Assets.Script.GamePlay {
         [Tooltip("What gets shown and hidden. Defaults to this GameObject.")]
         [SerializeField] GameObject root;
         [SerializeField] Button continueButton;
+        [Tooltip("The Continue button's text: says \"Out of levels\" once every level is beaten.")]
+        [SerializeField] TMP_Text continueLabel;
         [SerializeField] Button menuButton;
 
         public event Action ContinueClicked;
@@ -31,7 +33,9 @@ namespace Assets.Script.GamePlay {
             menuButton.onClick.RemoveListener(OnMenuClicked);
         }
 
-        public void Show() {
+        public void Show( bool hasNextLevel ) {
+            if (continueLabel != null) continueLabel.text = hasNextLevel ? "Continue" : "Out of levels";
+            continueButton.interactable = hasNextLevel;
             root.SetActive(true);
         }
 

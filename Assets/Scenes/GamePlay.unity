@@ -685,6 +685,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Assets.Script.GamePlay.WinPanel
   root: {fileID: 364087412}
   continueButton: {fileID: 782373240}
+  continueLabel: {fileID: 1487923030}
   menuButton: {fileID: 297743753}
 --- !u!1 &410087039
 GameObject:
@@ -997,8 +998,8 @@ MonoBehaviour:
   loader: {fileID: 784675006}
   dragController: {fileID: 1666037391}
   winPanel: {fileID: 364087416}
-  levels:
-  - {fileID: 11400000, guid: e7108b787e1f28547ac9368dfb309409, type: 2}
+  levelLabel:
+    m_LabelString: Level
   winPanelDelay: 0.6
   menuSceneName: MainMenu
 --- !u!4 &783954915
