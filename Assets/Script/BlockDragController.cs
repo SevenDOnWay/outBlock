@@ -1,4 +1,6 @@
+using System;
 using Assets.Script.LevelFolder;
+using DG.Tweening;
 using UnityEngine;
 
 namespace Assets.Script {
@@ -15,12 +17,24 @@ namespace Assets.Script {
         [Tooltip("How high the held block lifts off the board.")]
         [SerializeField] float liftHeight = 0.15f;
 
+        [Header("Door exit")]
+        [Tooltip("Seconds a block takes to slide out through its door.")]
+        [SerializeField] float exitDuration = 0.35f;
+        [Tooltip("Extra cells the block travels past the board edge before it disappears.")]
+        [SerializeField] float exitOvershootCells = 1f;
+
+        // A block matched its door and started leaving the board.
+        public event Action<Block, DoorData> OnBlockExited;
+        // Every block that has a door of its color has left the board.
+        public event Action OnLevelCleared;
+
         LevelBuilder builder;
         BoardState board;
         Block held;
         Vector2Int heldStartAnchor;
 
         public BoardState Board => board;
+        bool cleared;
 
         void OnEnable() {
             input.OnBlockGrabbed += HandleGrabbed;
@@ -46,6 +60,7 @@ namespace Assets.Script {
             builder = levelBuilder;
             board = new BoardState(level, levelBuilder.Blocks);
             held = null;
+            cleared = false;
         }
 
         void HandleGrabbed(IDraggableBlock draggable) {
@@ -85,7 +100,57 @@ namespace Assets.Script {
                 else break;
             }
 
-            if (current != held.Anchor) board.Move(held, current);
+            if (current != held.Anchor) {
+                board.Move(held, current);
+                TryExit(held);
+            }
+        }
+
+        // Sends the block out through a matching door if it lines up with one.
+        // Its features decide first: a lock/cover can refuse, a stack peels a layer and the block stays.
+        bool TryExit(Block block) {
+            if (!board.TryFindExit(block, out DoorData door, out Vector2Int dir)) return false;
+            if (block.TryExit() != ExitResult.Allowed) return false;
+
+            board.Remove(block);
+            builder.Blocks.Remove(block);
+            block.BeginExit();
+            if (block == held) {
+                held = null;
+                input.CancelDrag();
+            }
+
+            // Slide from the cell it sits on (not from wherever the glide had got to) past the board edge.
+            Vector3 from = builder.CellToWorld(block.Anchor.y, block.Anchor.x);
+            float cells = BoardState.Extent(block, dir) + exitOvershootCells;
+            Vector3 step = builder.CellToWorld(block.Anchor.y + dir.y, block.Anchor.x + dir.x) - from;
+            Transform tr = block.transform;
+            tr.DOKill();
+            DOTween.Sequence()
+                .Append(tr.DOMove(from, exitDuration * 0.25f).SetEase(Ease.OutQuad))
+                .Append(tr.DOMove(from + step * cells, exitDuration).SetEase(Ease.InQuad))
+                .Join(tr.DOScale(Vector3.zero, exitDuration).SetEase(Ease.InBack))
+                .SetLink(block.gameObject)
+                .OnComplete(() => { if (block != null) Destroy(block.gameObject); });
+
+            // Leaving through a door ends the drag, so it counts as a move.
+            builder.Events.RaiseMoveCompleted(block);
+            builder.Events.RaiseBlockExited(block);
+            OnBlockExited?.Invoke(block, door);
+            CheckCleared();
+            return true;
+        }
+
+        void CheckCleared() {
+            if (cleared) return;
+            // Locked or covered blocks can't be dragged yet but still have to leave, so don't go by CanDrag.
+            // A block whose real color has no door (an obstacle) never has to leave.
+            foreach (var block in builder.Blocks) {
+                if (block != null && board.HasDoorFor(block.Color)) return;
+            }
+            cleared = true;
+            Debug.Log("Level cleared!");
+            OnLevelCleared?.Invoke();
         }
 
         void Update() {

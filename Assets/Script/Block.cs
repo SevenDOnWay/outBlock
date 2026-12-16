@@ -51,12 +51,18 @@ namespace Assets.Script {
 
         public bool CanDrag {
             get {
+                if ( IsExiting ) return false;
                 foreach ( var feature in features ) {
                     if ( !feature.AllowsDrag ) return false;
                 }
                 return true;
             }
         }
+
+        // True once the block has started leaving through a door. It is off the board from then on.
+        public bool IsExiting { get; private set; }
+
+        public void BeginExit() => IsExiting = true;
 
         // occupiedCells[0] becomes the anchor, which is where the builder puts the pivot.
         public void Initialize( int id, BlockColor color, IReadOnlyList<Vector2Int> occupiedCells,
