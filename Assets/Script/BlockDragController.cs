@@ -32,6 +32,11 @@ namespace Assets.Script {
         BoardState board;
         Block held;
         Vector2Int heldStartAnchor;
+        // Set when pushing into a door peeled a stack layer: the finger has to stop pushing out
+        // (or the block has to move) before the next push counts, so one push peels one layer.
+        bool pushSpent;
+
+        static readonly BoardSide[] Sides = { BoardSide.Top, BoardSide.Bottom, BoardSide.Left, BoardSide.Right };
 
         public BoardState Board => board;
         bool cleared;
@@ -66,6 +71,7 @@ namespace Assets.Script {
         void HandleGrabbed(IDraggableBlock draggable) {
             if (board == null) return;
             held = draggable as Block;
+            pushSpent = false;
             if (held != null) heldStartAnchor = held.Anchor;
         }
 
@@ -98,19 +104,57 @@ namespace Assets.Script {
                 if (first != Vector2Int.zero && board.CanPlace(held, current + first)) current += first;
                 else if (second != Vector2Int.zero && board.CanPlace(held, current + second)) current += second;
                 else break;
+
+                // Check every cell on the way, so a fast drag can't slide past a door.
+                board.Move(held, current);
+                ExitResult result = TryExit(held);
+                if (result == ExitResult.Allowed) return;
+                // A layer peeled on arrival already used up this push.
+                pushSpent = result == ExitResult.Consumed;
             }
 
-            if (current != held.Anchor) {
-                board.Move(held, current);
-                TryExit(held);
-            }
+            TryPushExit(goal);
         }
 
-        // Sends the block out through a matching door if it lines up with one.
+        // The block couldn't follow the finger any further. If that's because the finger is past a board edge,
+        // the player is pushing the block into that edge: let it leave through a door there.
+        // This is what lets a block that already sits at its door (or was just peeled/unlocked there) go out.
+        void TryPushExit(Vector2Int goal) {
+            BoardSide best = BoardSide.Top;
+            int bestOvershoot = 0;
+            BoardSide other = BoardSide.Top;
+            int otherOvershoot = 0;
+            foreach (BoardSide side in Sides) {
+                if (!board.TouchesSide(held, side)) continue;
+                int overshoot = board.Overshoot(held, goal, side);
+                if (overshoot <= 0) continue;
+                if (overshoot > bestOvershoot) {
+                    other = best; otherOvershoot = bestOvershoot;
+                    best = side; bestOvershoot = overshoot;
+                } else if (overshoot > otherOvershoot) {
+                    other = side; otherOvershoot = overshoot;
+                }
+            }
+
+            if (bestOvershoot == 0) {
+                pushSpent = false;
+                return;
+            }
+            if (pushSpent) return;
+
+            // Pushing into a corner: try the edge pushed hardest first, then the other one.
+            ExitResult result = TryExit(held, best);
+            if (result == ExitResult.Refused && otherOvershoot > 0) result = TryExit(held, other);
+            if (result == ExitResult.Consumed) pushSpent = true;
+        }
+
+        // Sends the block out through a matching door if it lines up with one (only doors on onlySide, if given).
         // Its features decide first: a lock/cover can refuse, a stack peels a layer and the block stays.
-        bool TryExit(Block block) {
-            if (!board.TryFindExit(block, out DoorData door, out Vector2Int dir)) return false;
-            if (block.TryExit() != ExitResult.Allowed) return false;
+        // Returns Refused when no door fits either.
+        ExitResult TryExit(Block block, BoardSide? onlySide = null) {
+            if (!board.TryFindExit(block, out DoorData door, out Vector2Int dir, onlySide)) return ExitResult.Refused;
+            ExitResult result = block.TryExit();
+            if (result != ExitResult.Allowed) return result;
 
             board.Remove(block);
             builder.Blocks.Remove(block);
@@ -138,7 +182,7 @@ namespace Assets.Script {
             builder.Events.RaiseBlockExited(block);
             OnBlockExited?.Invoke(block, door);
             CheckCleared();
-            return true;
+            return ExitResult.Allowed;
         }
 
         void CheckCleared() {

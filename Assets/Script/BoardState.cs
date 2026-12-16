@@ -50,14 +50,16 @@ namespace Assets.Script {
         // - every cell of it lines up with the door's span (a 3-wide block won't fit a 2-wide door),
         // - nothing (wall, empty tile, other block) sits between any of its cells and that edge.
         // Features get the last word through Block.TryExit(), which the caller asks after this.
+        // Pass onlySide to consider only doors on that edge.
         // Returns the door and the cell direction the block leaves in.
-        public bool TryFindExit(Block block, out DoorData exitDoor, out Vector2Int direction) {
+        public bool TryFindExit(Block block, out DoorData exitDoor, out Vector2Int direction, BoardSide? onlySide = null) {
             exitDoor = null;
             direction = Vector2Int.zero;
             if (block == null || !block.CanDrag || level.doors == null) return false;
 
             foreach (var door in level.doors) {
                 if (door == null || door.color == BlockColor.None || door.color != block.DisplayColor) continue;
+                if (onlySide.HasValue && door.side != onlySide.Value) continue;
                 Vector2Int dir = SideDirection(door.side);
                 if (!TouchesSide(block, door.side)) continue;
                 if (!FitsDoorSpan(block, door)) continue;
@@ -88,7 +90,25 @@ namespace Assets.Script {
             }
         }
 
-        bool TouchesSide(Block block, BoardSide side) {
+        // How many cells past that side the block would stick out if its anchor were at anchor (0 if none).
+        // Used to tell when the finger is pushing a block out through an edge it can't move past.
+        public int Overshoot(Block block, Vector2Int anchor, BoardSide side) {
+            int most = 0;
+            foreach (var offset in block.Shape) {
+                Vector2Int cell = anchor + offset;
+                int past;
+                switch (side) {
+                    case BoardSide.Top: past = -cell.y; break;
+                    case BoardSide.Bottom: past = cell.y - (Rows - 1); break;
+                    case BoardSide.Left: past = -cell.x; break;
+                    default: past = cell.x - (Cols - 1); break;
+                }
+                if (past > most) most = past;
+            }
+            return most;
+        }
+
+        public bool TouchesSide(Block block, BoardSide side) {
             foreach (var cell in block.Cells) {
                 switch (side) {
                     case BoardSide.Top: if (cell.y == 0) return true; break;
