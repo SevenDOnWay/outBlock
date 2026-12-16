@@ -155,6 +155,8 @@ namespace Assets.Script {
                 if ( target != lastTarget ) {
                     lastTarget = target;
                     OnBlockDragged?.Invoke(heldBlock, target);
+                    // A listener may have ended the drag (e.g. the block left through a door).
+                    if ( heldBlock == null ) return;
                 }
             }
 

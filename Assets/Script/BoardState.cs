@@ -44,6 +44,97 @@ namespace Assets.Script {
 
         public void Remove(Block block) => Vacate(block);
 
+        // A block can leave through a door when:
+        // - it is draggable and the door has the color the player sees (a covered block matches nothing),
+        // - it touches the board edge the door sits on,
+        // - every cell of it lines up with the door's span (a 3-wide block won't fit a 2-wide door),
+        // - nothing (wall, empty tile, other block) sits between any of its cells and that edge.
+        // Features get the last word through Block.TryExit(), which the caller asks after this.
+        // Returns the door and the cell direction the block leaves in.
+        public bool TryFindExit(Block block, out DoorData exitDoor, out Vector2Int direction) {
+            exitDoor = null;
+            direction = Vector2Int.zero;
+            if (block == null || !block.CanDrag || level.doors == null) return false;
+
+            foreach (var door in level.doors) {
+                if (door == null || door.color == BlockColor.None || door.color != block.DisplayColor) continue;
+                Vector2Int dir = SideDirection(door.side);
+                if (!TouchesSide(block, door.side)) continue;
+                if (!FitsDoorSpan(block, door)) continue;
+                if (!PathClear(block, dir)) continue;
+
+                exitDoor = door;
+                direction = dir;
+                return true;
+            }
+            return false;
+        }
+
+        public bool HasDoorFor(BlockColor color) {
+            if (level.doors == null || color == BlockColor.None) return false;
+            foreach (var door in level.doors) {
+                if (door != null && door.color == color) return true;
+            }
+            return false;
+        }
+
+        // Cell direction pointing out of the board through that side. Row 0 is the top.
+        public static Vector2Int SideDirection(BoardSide side) {
+            switch (side) {
+                case BoardSide.Top: return new Vector2Int(0, -1);
+                case BoardSide.Bottom: return new Vector2Int(0, 1);
+                case BoardSide.Left: return new Vector2Int(-1, 0);
+                default: return new Vector2Int(1, 0);
+            }
+        }
+
+        bool TouchesSide(Block block, BoardSide side) {
+            foreach (var cell in block.Cells) {
+                switch (side) {
+                    case BoardSide.Top: if (cell.y == 0) return true; break;
+                    case BoardSide.Bottom: if (cell.y == Rows - 1) return true; break;
+                    case BoardSide.Left: if (cell.x == 0) return true; break;
+                    case BoardSide.Right: if (cell.x == Cols - 1) return true; break;
+                }
+            }
+            return false;
+        }
+
+        static bool FitsDoorSpan(Block block, DoorData door) {
+            bool horizontal = door.side == BoardSide.Top || door.side == BoardSide.Bottom;
+            int last = door.start + door.length - 1;
+            foreach (var cell in block.Cells) {
+                int along = horizontal ? cell.x : cell.y;
+                if (along < door.start || along > last) return false;
+            }
+            return true;
+        }
+
+        // Every cell must be able to slide straight out over floor that is free or the block's own.
+        bool PathClear(Block block, Vector2Int dir) {
+            foreach (var start in block.Cells) {
+                for (Vector2Int cell = start + dir; InBounds(cell); cell += dir) {
+                    int i = Index(cell);
+                    Block other = occupants[i];
+                    if (other == block) continue;
+                    if (other != null) return false;
+                    if (level.tiles == null || i >= level.tiles.Length || level.tiles[i] != (int)TileTypeId.Floor) return false;
+                }
+            }
+            return true;
+        }
+
+        // How many cells the block spans along a direction (its depth when leaving that way).
+        public static int Extent(Block block, Vector2Int dir) {
+            int min = int.MaxValue, max = int.MinValue;
+            foreach (var cell in block.Cells) {
+                int v = dir.x != 0 ? cell.x : cell.y;
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+            return block.Cells.Count == 0 ? 0 : max - min + 1;
+        }
+
         void Occupy(Block block) {
             foreach (var cell in block.Cells) {
                 if (InBounds(cell)) occupants[Index(cell)] = block;
