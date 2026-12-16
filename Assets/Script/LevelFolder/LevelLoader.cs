@@ -28,7 +28,8 @@ namespace Assets.Script.LevelFolder {
         public event Action<LevelSO, LevelBuilder> OnLevelLoaded;
 
         void Start() {
-            if (level != null) Load(level);
+            // Skip if something (e.g. GamePlayController) already loaded a level this frame.
+            if (level != null && Builder == null) Load(level);
         }
 
         public void Load(LevelSO levelToLoad) {
