@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Assets.Script.Features;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
@@ -18,16 +19,18 @@ namespace Assets.Script.LevelFolder {
         // Layer index (not a mask) of the "Block" layer from Tags & Layers. -1 if the layer doesn't exist.
         static readonly int BlockLayer = LayerMask.NameToLayer("Block");
 
-        static readonly MaterialPropertyBlock propertyBlock = new MaterialPropertyBlock();
-        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
-        static readonly int ColorId = Shader.PropertyToID("_Color");
+        readonly BuildContext context;
 
         public readonly List<Block> Blocks = new List<Block>();
         public readonly List<GameObject> Doors = new List<GameObject>();
 
+        // Game events of this level. Block features listen here; gameplay code raises them.
+        public LevelEvents Events => context.Events;
+
         public LevelBuilder( LevelSO levelSO, Grid grid, Transform parent = null,
                             GameObject floorPrefab = null, GameObject wallPrefab = null,
-                            GameObject blockCellPrefab = null, GameObject doorPrefab = null ) {
+                            GameObject blockCellPrefab = null, GameObject doorPrefab = null,
+                            FeatureVisualsSO featureVisuals = null ) {
             this.levelSO = levelSO;
             this.grid = grid;
             this.parent = parent != null ? parent : grid != null ? grid.transform : null;
@@ -35,6 +38,7 @@ namespace Assets.Script.LevelFolder {
             this.wallPrefab = wallPrefab;
             this.blockCellPrefab = blockCellPrefab;
             this.doorPrefab = doorPrefab;
+            context = new BuildContext(levelSO, this, new LevelEvents(), featureVisuals);
         }
 
         public void BuildLevel() {
@@ -112,7 +116,7 @@ namespace Assets.Script.LevelFolder {
                 root.transform.position = CellToWorld(anchor.y, anchor.x);
                 if ( BlockLayer >= 0 ) root.layer = BlockLayer;
 
-                Color tint = BlockColorPalette.ToColor(data.color);
+                var pieces = new List<GameObject>();
                 foreach ( var cell in cells ) {
                     GameObject piece = Spawn(blockCellPrefab, PrimitiveType.Cube, new Vector3(0.9f, 0.6f, 0.9f),
                                              CellToWorld(cell.y, cell.x) + Vector3.up * 0.3f,
@@ -122,11 +126,19 @@ namespace Assets.Script.LevelFolder {
                     foreach ( var stray in piece.GetComponentsInChildren<Block>(true) ) Object.DestroyImmediate(stray);
                     // The raycast hits the cells' colliders, so they need the Block layer, not just the root.
                     if ( BlockLayer >= 0 ) SetLayerRecursive(piece, BlockLayer);
-                    Tint(piece, tint);
+                    pieces.Add(piece);
                 }
 
                 Block block = root.AddComponent<Block>();
-                block.Initialize(data.id, data.color, data.draggable, cells);
+                block.Initialize(data.id, data.color, cells, pieces);
+
+                // The builder doesn't know what any feature does: each one sets itself up.
+                if ( data.features != null ) {
+                    foreach ( var feature in data.features ) {
+                        if ( feature != null ) feature.Apply(block, context);
+                    }
+                }
+                block.RefreshTint(); // after the features, so a Cover can hide the color from the start
                 Blocks.Add(block);
             }
         }
@@ -154,7 +166,7 @@ namespace Assets.Script.LevelFolder {
                     GameObject piece = Spawn(doorPrefab, PrimitiveType.Cube, scale,
                                              CellToWorld(row, col) + toBoard + Vector3.up * 0.15f,
                                              $"Door_{i}_{door.side}_{index}", parent);
-                    Tint(piece, tint);
+                    RendererTint.Apply(piece, tint);
                     Doors.Add(piece);
                 }
             }
@@ -212,15 +224,6 @@ namespace Assets.Script.LevelFolder {
 
         static void SetLayerRecursive( GameObject target, int layer ) {
             foreach ( var t in target.GetComponentsInChildren<Transform>(true) ) t.gameObject.layer = layer;
-        }
-
-        static void Tint( GameObject target, Color color ) {
-            foreach ( var renderer in target.GetComponentsInChildren<Renderer>() ) {
-                renderer.GetPropertyBlock(propertyBlock);
-                propertyBlock.SetColor(BaseColorId, color); // URP / HDRP Lit
-                propertyBlock.SetColor(ColorId, color);     // Built-in Standard
-                renderer.SetPropertyBlock(propertyBlock);
-            }
         }
     }
 }

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using Assets.Script.Features;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
@@ -35,8 +37,8 @@ namespace Assets.Script.LevelFolder {
         [Tooltip("Matches the numbers painted in LevelSO.blockMap. Must be > 0.")]
         public int id = 1;
         public BlockColor color = BlockColor.Red;
-        [Tooltip("False for blocks the player can't grab (obstacles, frozen blocks).")]
-        public bool draggable = true;
+        [Tooltip("Lock, Stack, Cover… Add them with the level editor's Add Feature button.")]
+        [SerializeReference] public List<BlockFeatureData> features = new List<BlockFeatureData>();
     }
 
     [Serializable]
