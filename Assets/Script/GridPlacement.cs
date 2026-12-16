@@ -8,5 +8,8 @@ namespace Assets.Script {
     class GridPlacement {
         [SerializeField] Grid grid;
 
+
+
+
     }
 }

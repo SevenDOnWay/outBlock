@@ -18,6 +18,7 @@ namespace Assets.Script {
         LevelBuilder builder;
         BoardState board;
         Block held;
+        Vector2Int heldStartAnchor;
 
         public BoardState Board => board;
 
@@ -50,10 +51,15 @@ namespace Assets.Script {
         void HandleGrabbed(IDraggableBlock draggable) {
             if (board == null) return;
             held = draggable as Block;
+            if (held != null) heldStartAnchor = held.Anchor;
         }
 
+        // Also handles canceled drags: the block stays where the drag left it, so that still counts as a move.
         void HandleReleased(IDraggableBlock draggable) {
-            if (draggable as Block == held) held = null;
+            if (held == null || draggable as Block != held) return;
+            Block moved = held;
+            held = null;
+            if (moved.Anchor != heldStartAnchor) builder.Events.RaiseMoveCompleted(moved);
         }
 
         // targetPosition is where the pivot would be if it followed the finger freely.

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Assets.Script.Features;
 using UnityEditor;
 using UnityEngine;
 
@@ -8,8 +10,17 @@ namespace Assets.Script.LevelFolder.Editor {
     [CustomEditor(typeof(LevelSO))]
     public class LevelSOEditor : UnityEditor.Editor {
 
-        const float CellSize = 30f;
+        const float CellSize = 34f;
         static readonly string[] TileBrushNames = Enum.GetNames(typeof(TileTypeId));
+
+        // Every concrete feature class in the project. New ones show up in "Add Feature" without editing this file.
+        static readonly List<Type> FeatureTypes = TypeCache.GetTypesDerivedFrom<BlockFeatureData>()
+            .Where(t => !t.IsAbstract && !t.IsGenericType && t.IsDefined(typeof(SerializableAttribute), false)
+                        && t.GetConstructor(Type.EmptyTypes) != null)
+            .OrderBy(t => t.Name)
+            .ToList();
+
+        GUIStyle cellStyle;
 
         SerializedProperty levelNumberProp;
         SerializedProperty maxRowsProp;
@@ -58,8 +69,8 @@ namespace Assets.Script.LevelFolder.Editor {
                 EditorGUILayout.HelpBox("Set Max Rows and Max Cols > 0 to edit the board.", MessageType.Info);
             }
 
+            DrawBlockList();
             EditorGUILayout.Space();
-            EditorGUILayout.PropertyField(blocksProp, true);
             EditorGUILayout.PropertyField(doorsProp, true);
 
             DrawPropertiesExcluding(serializedObject, "m_Script", "levelNumber", "maxRows", "maxCols",
@@ -144,6 +155,16 @@ namespace Assets.Script.LevelFolder.Editor {
                 EditorGUILayout.HelpBox("Add a block, then click floor cells to paint it.", MessageType.Info);
             }
 
+            if (cellStyle == null) {
+                cellStyle = new GUIStyle(GUI.skin.button) {
+                    fontSize = 9,
+                    padding = new RectOffset(1, 1, 1, 1),
+                    alignment = TextAnchor.MiddleCenter,
+                    clipping = TextClipping.Clip,
+                };
+            }
+
+            var badgedIds = new HashSet<int>(); // badges go on each block's first cell only
             Color oldBg = GUI.backgroundColor;
             for (int r = 0; r < rows; r++) {
                 EditorGUILayout.BeginHorizontal();
@@ -163,8 +184,13 @@ namespace Assets.Script.LevelFolder.Editor {
                     int id = cell.intValue;
                     BlockData data = id > 0 ? FindBlock(level, id) : null;
                     GUI.backgroundColor = data != null ? BlockColorPalette.ToColor(data.color) : Color.white;
-                    string label = id > 0 ? id.ToString() : "";
-                    if (GUILayout.Button(label, GUILayout.Width(CellSize), GUILayout.Height(CellSize))) {
+                    var content = new GUIContent(id > 0 ? id.ToString() : "");
+                    if (data != null) {
+                        content.tooltip = FeatureSummary(data);
+                        string badges = Badges(data);
+                        if (badges.Length > 0 && badgedIds.Add(id)) content.text += "\n" + badges;
+                    }
+                    if (GUILayout.Button(content, cellStyle, GUILayout.Width(CellSize), GUILayout.Height(CellSize))) {
                         cell.intValue = id == blockBrush ? 0 : blockBrush; // clicking a cell with the same block clears it
                     }
                 }
@@ -185,11 +211,141 @@ namespace Assets.Script.LevelFolder.Editor {
             SerializedProperty entry = blocksProp.GetArrayElementAtIndex(i);
             entry.FindPropertyRelative("id").intValue = nextId;
             entry.FindPropertyRelative("color").intValue = (int)color;
-            entry.FindPropertyRelative("draggable").boolValue = true;
+            // Inserting copies the previous entry; a new block starts plain.
+            entry.FindPropertyRelative("features").ClearArray();
 
             ids.Add(nextId);
             names.Add($"{nextId} {color}");
             return ids.Count - 1;
+        }
+
+        // One box per block: id, color, remove, then its features and an "Add Feature" menu.
+        void DrawBlockList() {
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Block settings", EditorStyles.boldLabel);
+            if (blocksProp.arraySize == 0) {
+                EditorGUILayout.HelpBox("No blocks yet. Use \"+ New block\" above.", MessageType.None);
+                return;
+            }
+
+            int removeBlock = -1;
+            for (int i = 0; i < blocksProp.arraySize; i++) {
+                SerializedProperty entry = blocksProp.GetArrayElementAtIndex(i);
+                SerializedProperty idProp = entry.FindPropertyRelative("id");
+                SerializedProperty colorProp = entry.FindPropertyRelative("color");
+                SerializedProperty featuresProp = entry.FindPropertyRelative("features");
+
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+
+                EditorGUILayout.BeginHorizontal();
+                Color oldBg = GUI.backgroundColor;
+                GUI.backgroundColor = BlockColorPalette.ToColor((BlockColor)colorProp.intValue);
+                GUILayout.Box(GUIContent.none, GUILayout.Width(16), GUILayout.Height(16));
+                GUI.backgroundColor = oldBg;
+                float oldLabelWidth = EditorGUIUtility.labelWidth;
+                EditorGUIUtility.labelWidth = 20;
+                EditorGUILayout.PropertyField(idProp, new GUIContent("Id"), GUILayout.Width(70));
+                EditorGUIUtility.labelWidth = 40;
+                EditorGUILayout.PropertyField(colorProp, new GUIContent("Color"));
+                EditorGUIUtility.labelWidth = oldLabelWidth;
+                if (GUILayout.Button(new GUIContent("✕", "Remove this block and erase its painted cells"), GUILayout.Width(22))) {
+                    removeBlock = i;
+                }
+                EditorGUILayout.EndHorizontal();
+
+                int removeFeature = -1;
+                EditorGUI.indentLevel++;
+                for (int j = 0; j < featuresProp.arraySize; j++) {
+                    SerializedProperty featureProp = featuresProp.GetArrayElementAtIndex(j);
+                    object feature = featureProp.managedReferenceValue;
+                    EditorGUILayout.BeginHorizontal();
+                    if (feature == null) {
+                        EditorGUILayout.HelpBox("Missing feature: its class was renamed or deleted.", MessageType.Warning);
+                    } else {
+                        EditorGUILayout.PropertyField(featureProp, new GUIContent(FeatureName(feature.GetType())), true);
+                    }
+                    if (GUILayout.Button(new GUIContent("✕", "Remove this feature"), GUILayout.Width(22))) removeFeature = j;
+                    EditorGUILayout.EndHorizontal();
+                }
+                EditorGUI.indentLevel--;
+
+                if (removeFeature >= 0) featuresProp.DeleteArrayElementAtIndex(removeFeature);
+
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Add Feature ▾", EditorStyles.miniPullDown, GUILayout.Width(110))) {
+                    ShowAddFeatureMenu(i, featuresProp);
+                }
+                EditorGUILayout.EndHorizontal();
+
+                EditorGUILayout.EndVertical();
+            }
+
+            if (removeBlock >= 0) RemoveBlock(removeBlock);
+        }
+
+        void RemoveBlock(int index) {
+            int id = blocksProp.GetArrayElementAtIndex(index).FindPropertyRelative("id").intValue;
+            blocksProp.DeleteArrayElementAtIndex(index);
+            for (int i = 0; i < blockMapProp.arraySize; i++) {
+                SerializedProperty cell = blockMapProp.GetArrayElementAtIndex(i);
+                if (cell.intValue == id) cell.intValue = 0;
+            }
+        }
+
+        // One entry per feature class; ones the block already has are greyed out (a block has each at most once).
+        void ShowAddFeatureMenu(int blockIndex, SerializedProperty featuresProp) {
+            var present = new HashSet<Type>();
+            for (int j = 0; j < featuresProp.arraySize; j++) {
+                object value = featuresProp.GetArrayElementAtIndex(j).managedReferenceValue;
+                if (value != null) present.Add(value.GetType());
+            }
+
+            var menu = new GenericMenu();
+            foreach (Type type in FeatureTypes) {
+                var label = new GUIContent(FeatureName(type));
+                if (present.Contains(type)) {
+                    menu.AddDisabledItem(label, true);
+                } else {
+                    menu.AddItem(label, false, () => AddFeature(blockIndex, type));
+                }
+            }
+            if (FeatureTypes.Count == 0) menu.AddDisabledItem(new GUIContent("No feature classes found"));
+            menu.ShowAsContext();
+        }
+
+        // Runs from the menu callback, outside OnInspectorGUI, so it refreshes and applies on its own.
+        void AddFeature(int blockIndex, Type type) {
+            serializedObject.Update();
+            if (blockIndex >= blocksProp.arraySize) return;
+            SerializedProperty features = blocksProp.GetArrayElementAtIndex(blockIndex).FindPropertyRelative("features");
+            int k = features.arraySize;
+            features.InsertArrayElementAtIndex(k);
+            features.GetArrayElementAtIndex(k).managedReferenceValue = Activator.CreateInstance(type);
+            serializedObject.ApplyModifiedProperties();
+        }
+
+        // "LockFeatureData" -> "Lock"
+        static string FeatureName(Type type) {
+            string name = type.Name;
+            foreach (string suffix in new[] { "FeatureData", "Data", "Feature" }) {
+                if (name.Length > suffix.Length && name.EndsWith(suffix)) {
+                    name = name.Substring(0, name.Length - suffix.Length);
+                    break;
+                }
+            }
+            return ObjectNames.NicifyVariableName(name);
+        }
+
+        static string Badges(BlockData block) {
+            if (block.features == null) return "";
+            return string.Concat(block.features.Where(f => f != null).Select(f => f.EditorBadge));
+        }
+
+        static string FeatureSummary(BlockData block) {
+            if (block.features == null || block.features.Count == 0) return $"Block {block.id}";
+            var names = block.features.Select(f => f == null ? "Missing" : $"{FeatureName(f.GetType())} ({f.EditorBadge})");
+            return $"Block {block.id}: " + string.Join(", ", names);
         }
 
         void DrawValidation() {
@@ -220,6 +376,19 @@ namespace Assets.Script.LevelFolder.Editor {
             foreach (var block in level.blocks) {
                 if (block.id <= 0) errors.Add($"Block id {block.id} must be > 0.");
                 else if (!seenIds.Add(block.id)) errors.Add($"Duplicate block id {block.id}.");
+
+                if (block.features == null) continue;
+                var seenFeatures = new HashSet<Type>();
+                foreach (var feature in block.features) {
+                    if (feature == null) {
+                        errors.Add($"Block {block.id} has a missing feature (its class was renamed or deleted).");
+                        continue;
+                    }
+                    if (!seenFeatures.Add(feature.GetType())) {
+                        errors.Add($"Block {block.id} has {FeatureName(feature.GetType())} more than once.");
+                    }
+                    feature.Validate(level, block, errors);
+                }
             }
 
             // Cells (x = col, y = row) per painted block id.

@@ -1,4 +1,5 @@
 using System;
+using Assets.Script.Features;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
@@ -16,9 +17,12 @@ namespace Assets.Script.LevelFolder {
         [SerializeField] GameObject wallPrefab;
         [SerializeField] GameObject blockCellPrefab;
         [SerializeField] GameObject doorPrefab;
+        [Tooltip("Art for block features (lock icon, stack layers…). Optional: placeholders are used without it.")]
+        [SerializeField] FeatureVisualsSO featureVisuals;
 
         public LevelSO Level => level;
         public LevelBuilder Builder { get; private set; }
+        public LevelEvents Events => Builder?.Events;
 
         // Fired after a level has been built.
         public event Action<LevelSO, LevelBuilder> OnLevelLoaded;
@@ -30,7 +34,7 @@ namespace Assets.Script.LevelFolder {
         public void Load(LevelSO levelToLoad) {
             Clear();
             level = levelToLoad;
-            Builder = new LevelBuilder(level, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab);
+            Builder = new LevelBuilder(level, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals);
             Builder.BuildLevel();
             OnLevelLoaded?.Invoke(level, Builder);
         }
