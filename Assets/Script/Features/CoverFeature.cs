@@ -6,11 +6,9 @@ namespace Assets.Script.Features {
 
     [Serializable]
     public class CoverFeatureData : BlockFeatureData {
-        [Tooltip("Moves the player must make (with any block) before the block's color is revealed.")]
+        [Tooltip("Moves the player must make (with any other block) before the block is revealed. " +
+                 "Until then it can't be dragged or leave, and shows neither its color nor its stack layers.")]
         [Min(1)] public int movesToReveal = 2;
-
-        [Tooltip("Whether the player can drag the block while its color is still hidden.")]
-        public bool draggableWhileCovered = true;
 
         public override string EditorBadge => $"?{movesToReveal}";
 
@@ -18,21 +16,20 @@ namespace Assets.Script.Features {
             Attach<CoverFeature>(block, context).Init(this);
     }
 
-    // Shows the block grey and keeps it from exiting until the player has made movesToReveal moves.
+    // Hides the block until the player has made movesToReveal moves: it shows grey, can't be dragged and can't
+    // leave, so the player can't find out what's under the cover by looking or by trying it.
     public class CoverFeature : BlockFeature {
 
         int movesLeft;
-        bool draggableWhileCovered;
 
         public bool IsCovered => movesLeft > 0;
 
         public override bool HidesColor => IsCovered;
         public override bool AllowsExit => !IsCovered;
-        public override bool AllowsDrag => draggableWhileCovered || !IsCovered;
+        public override bool AllowsDrag => !IsCovered;
 
         internal void Init( CoverFeatureData data ) {
             movesLeft = data.movesToReveal;
-            draggableWhileCovered = data.draggableWhileCovered;
             Events.MoveCompleted += HandleMoveCompleted;
         }
 

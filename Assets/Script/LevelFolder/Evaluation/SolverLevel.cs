@@ -40,7 +40,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
             public bool IsFixed;
             public int LockMoves;
             public int CoverMoves;
-            public bool DraggableWhileCovered = true;
         }
 
         public readonly int Rows;
@@ -124,10 +123,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
                     case null: break;
                     case FixedFeatureData _: block.IsFixed = true; break;
                     case LockFeatureData f: block.LockMoves = f.movesToUnlock; break;
-                    case CoverFeatureData f:
-                        block.CoverMoves = f.movesToReveal;
-                        block.DraggableWhileCovered = f.draggableWhileCovered;
-                        break;
+                    case CoverFeatureData f: block.CoverMoves = f.movesToReveal; break;
                     case StackFeatureData f:
                         var layers = new List<BlockColor>();
                         foreach (var color in f.layersBelow) if (color != BlockColor.None) layers.Add(color);
@@ -161,7 +157,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
         bool Covered(byte[] s, int b) => Blocks[b].CoverMoves > Counter(s);
 
         bool CanDrag(byte[] s, int b) =>
-            !Blocks[b].IsFixed && !Locked(s, b) && (!Covered(s, b) || Blocks[b].DraggableWhileCovered);
+            !Blocks[b].IsFixed && !Locked(s, b) && !Covered(s, b); // a covered block can't be dragged (CoverFeature)
 
 
         public bool HasDoorFor(BlockColor color) {

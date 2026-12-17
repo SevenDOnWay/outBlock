@@ -12,12 +12,15 @@ namespace Assets.Script {
 
         public BlockColor Color { get; private set; }
 
-        public BlockColor DisplayColor {
+        public BlockColor DisplayColor => IsColorHidden ? BlockColor.None : Color;
+
+        // True while a feature (a cover) keeps the player from seeing what this block is.
+        public bool IsColorHidden {
             get {
                 foreach ( var feature in features ) {
-                    if ( feature.HidesColor ) return BlockColor.None;
+                    if ( feature.HidesColor ) return true;
                 }
-                return Color;
+                return false;
             }
         }
 
@@ -82,6 +85,7 @@ namespace Assets.Script {
             foreach ( var visual in cellVisuals ) {
                 if ( visual != null ) RendererTint.Apply(visual, tint);
             }
+            foreach ( var feature in features ) feature.OnLookChanged();
         }
 
         public T GetFeature<T>() where T : BlockFeature {
