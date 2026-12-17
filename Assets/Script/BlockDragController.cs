@@ -1,4 +1,5 @@
 using System;
+using Assets.Script.Core;
 using Assets.Script.LevelFolder;
 using DG.Tweening;
 using UnityEngine;
@@ -14,7 +15,7 @@ namespace Assets.Script {
 
         [Tooltip("How fast blocks glide to their cell. Higher = snappier.")]
         [SerializeField] float followSharpness = 25f;
-        [Tooltip("How high the held block lifts off the board.")]
+        [Tooltip("How high the held block lifts off the board, in cells.")]
         [SerializeField] float liftHeight = 0.15f;
 
         [Header("Door exit")]
@@ -204,7 +205,7 @@ namespace Assets.Script {
             foreach (var block in builder.Blocks) {
                 if (block == null) continue;
                 Vector3 target = builder.CellToWorld(block.Anchor.y, block.Anchor.x);
-                if (block == held) target += Vector3.up * liftHeight;
+                if (block == held) target += Vector3.up * (liftHeight * builder.CellSize);
 
                 Transform tr = block.transform;
                 tr.position = (tr.position - target).sqrMagnitude < 1e-6f ? target : Vector3.Lerp(tr.position, target, t);
