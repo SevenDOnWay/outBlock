@@ -1,40 +1,82 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text;
+using Assets.Script.Features;
 using Assets.Script.LevelFolder.Evaluation;
 using UnityEditor;
 using UnityEngine;
-using Debug = UnityEngine.Debug;
 
 namespace Assets.Script.LevelFolder.Editor {
 
-    // Tools > Level Generator: builds random packed boards, rates each with LevelEvaluator and saves the
-    // ones whose score climbs from the level before. Every block gets a door of its color, sized to fit it.
-    public static class LevelGenerator {
+    // Feature blocks to put in a generated level. Counts are blocks, each gets one feature.
+    [Serializable]
+    public class GeneratedFeatures {
+        [Tooltip("Blocks that can't be dragged until this many moves have been made.")]
+        [Min(0)] public int locked;
+        [Min(1)] public int lockMovesMin = 2;
+        [Min(1)] public int lockMovesMax = 4;
 
-        // One entry per level to make, easiest first. Score targets are multiples of the previous level's score.
-        sealed class Plan {
-            public int number;
-            public int rows, cols;
-            public int colors;
-            public int blocksMin, blocksMax; // block count, picked per board
-            public int walls;
-            public float target;     // wanted score = previous score * target
-            public float minStep;    // must beat the previous score by at least this factor
-            public float seconds = 60f; // search time
+        [Tooltip("Blocks hidden under a cover (grey, can't be dragged or leave) until this many moves have been made.")]
+        [Min(0)] public int covered;
+        [Min(1)] public int coverMovesMin = 1;
+        [Min(1)] public int coverMovesMax = 3;
+
+        [Tooltip("Blocks that peel to another color at each matching door before they leave.")]
+        [Min(0)] public int stacked;
+        [Min(1)] public int stackLayersMin = 1;
+        [Min(1)] public int stackLayersMax = 2;
+
+        public GeneratedFeatures Clone() => (GeneratedFeatures)MemberwiseClone();
+    }
+
+    // What one generated level should look like and how hard it should be.
+    [Serializable]
+    public class LevelSpec {
+        // Shown as the list entry's name in the generator window (Unity names entries by their first string).
+        [HideInInspector] public string label;
+        [Min(1)] public int levelNumber = 2;
+        [Tooltip("Score to aim for, as rated by LevelEvaluator with the window's weights.")]
+        [Min(0f)] public float targetScore = 6f;
+        [Tooltip("How far from the target is still a hit, as a share of the target (0.1 = ±10%).")]
+        [Range(0.02f, 0.5f)] public float tolerance = 0.1f;
+
+        [Range(4, 10)] public int rows = 6;
+        [Range(4, 10)] public int cols = 6;
+        [Tooltip("Colors used. Each color gets one door.")]
+        [Range(2, 8)] public int colors = 4;
+        [Min(1)] public int blocksMin = 5;
+        [Min(1)] public int blocksMax = 6;
+        [Tooltip("Wall tiles: obstacles that never move, placed inside the board (never on the edge, so doors stay usable). " +
+                 "They make corridors, which keeps the evaluator fast and the blocks in each other's way.")]
+        [Min(0)] public int walls = 4;
+
+        public GeneratedFeatures features = new GeneratedFeatures();
+
+        [Tooltip("How long to keep looking for a board that hits the target.")]
+        [Min(5f)] public float searchSeconds = 60f;
+
+        public LevelSpec Clone() {
+            var copy = (LevelSpec)MemberwiseClone();
+            copy.features = features.Clone();
+            return copy;
         }
+    }
 
-        static readonly Plan[] Plans = {
-            // Interior walls turn the board into corridors: blocks get in each other's way without the
-            // position count (and the evaluator's time) blowing up the way an open board does.
-            new Plan { number = 2, rows = 6, cols = 6, colors = 4, blocksMin = 5, blocksMax = 6, walls = 4, target = 1.6f, minStep = 1.25f },
-            new Plan { number = 3, rows = 7, cols = 6, colors = 5, blocksMin = 6, blocksMax = 7, walls = 5, target = 1.6f, minStep = 1.25f },
-            new Plan { number = 4, rows = 7, cols = 7, colors = 5, blocksMin = 7, blocksMax = 8, walls = 4, target = 1.6f, minStep = 1.25f, seconds = 120f },
-        };
+    // A generated board and its rating.
+    public sealed class GeneratedLevel {
+        public int rows, cols;
+        public int[] tiles, blockMap;
+        public List<BlockData> blocks;
+        public List<DoorData> doors;
+        public LevelDifficultyResult result;
+        public int seed;
+    }
 
-        const string Folder = "Assets/Levels";
-        const int MaxStates = 120000; // boards past this are too open to rate quickly; skip them
+    // Builds random boards for a LevelSpec, rates each with LevelEvaluator and keeps the one closest to the
+    // spec's target score. Every block that has to leave gets a door of its color (and of each stack layer's
+    // color), just wide enough for it.
+    public static class LevelGenerator {
 
         // Shapes as (col, row) offsets; orientations are listed out since blocks never rotate in play.
         static readonly Vector2Int[][] Shapes = {
@@ -55,104 +97,76 @@ namespace Assets.Script.LevelFolder.Editor {
             new[] { V(0, 0), V(0, 1), V(0, 2), V(0, 3) },
         };
 
+        static readonly BlockColor[] AllColors = {
+            BlockColor.Red, BlockColor.Blue, BlockColor.Green, BlockColor.Yellow,
+            BlockColor.Purple, BlockColor.Orange, BlockColor.Cyan, BlockColor.Pink,
+        };
+
         static Vector2Int V(int x, int y) => new Vector2Int(x, y);
 
-        sealed class Candidate {
-            public int rows, cols;
-            public int[] tiles, blockMap;
-            public List<BlockData> blocks;
-            public List<DoorData> doors;
-            public LevelDifficultyResult result;
-            public int seed;
+        public sealed class SearchStats {
+            public int tried, unbuilt, unsolvable, tooOpen, rated;
+            public bool hit, canceled;
+            public override string ToString() =>
+                $"{tried} boards: {unbuilt} couldn't be laid out, {unsolvable} unsolvable, {tooOpen} too open to rate, {rated} rated";
         }
 
-        [MenuItem("Tools/Level Generator/Generate Levels 2-4")]
-        static void GenerateAll() {
-            LevelSO first = LoadLevel(1);
-            if (first == null) {
-                Debug.LogError("LevelGenerator: level 1 not found; it sets the starting difficulty.");
-                return;
-            }
-            var weights = new DifficultyWeights();
-            var baseline = LevelEvaluator.Evaluate(first, weights, 1000000);
-            if (!baseline.solvable || !baseline.complete) {
-                Debug.LogError($"LevelGenerator: level 1 couldn't be rated ({baseline.message}).");
-                return;
-            }
-
-            var report = new StringBuilder();
-            report.AppendLine($"LevelGenerator: level 1 score {baseline.score:0.00} ({baseline.optimalMoves} moves)");
-            float previous = baseline.score;
-            try {
-                foreach (var plan in Plans) {
-                    Candidate pick = Search(plan, previous, out int tried, out int rated, out string why);
-                    report.AppendLine($"Level {plan.number} search: {why}");
-                    if (pick == null) {
-                        report.AppendLine($"Level {plan.number}: nothing solvable found ({tried} boards tried). Stopped.");
-                        break;
-                    }
-                    Save(plan.number, pick);
-                    var r = pick.result;
-                    bool reached = r.score >= previous * plan.minStep;
-                    report.AppendLine($"Level {plan.number}: score {r.score:0.00} (wanted {previous * plan.target:0.00}){(reached ? "" : " — BELOW the minimum step")}, " +
-                                      $"{plan.rows}x{plan.cols}, {pick.blocks.Count} blocks, {r.optimalMoves} moves, " +
-                                      $"forced {r.forcedMoves} / obvious {r.obviousMoves} / decision {r.decisionMoves} / counter-intuitive {r.counterIntuitiveMoves}, " +
-                                      $"chain {r.dependencyDepth}, dead ends {r.deadEndRatio:P0}, {r.reachableStates} states, seed {pick.seed}, " +
-                                      $"{rated}/{tried} boards rated");
-                    for (int i = 0; i < r.solution.Count; i++) report.AppendLine($"    {i + 1}. {r.solution[i]}");
-                    previous = r.score;
-                }
-            } finally {
-                EditorUtility.ClearProgressBar();
-            }
-            AssetDatabase.SaveAssets();
-            Debug.Log(report.ToString());
-        }
-
-        static Candidate Search(Plan plan, float previous, out int tried, out int rated, out string why) {
-            int unbuilt = 0, unsolvable = 0, tooOpen = 0, tooEasy = 0;
-            float min = previous * plan.minStep, target = previous * plan.target;
-            Candidate best = null, strongest = null;
+        // Keeps building boards until one lands within the spec's tolerance or the time runs out, and returns
+        // the closest one found (null if none could be rated). progress gets 0..1 and a status line, returns true to cancel.
+        public static GeneratedLevel Search(LevelSpec spec, DifficultyWeights weights, int maxStates, int baseSeed,
+                                            out SearchStats stats, Func<float, string, bool> progress = null) {
+            stats = new SearchStats();
+            GeneratedLevel best = null;
+            float band = spec.targetScore * spec.tolerance;
             var timer = Stopwatch.StartNew();
-            tried = rated = 0;
-            for (int seed = plan.number * 100000; timer.Elapsed.TotalSeconds < plan.seconds; seed++) {
-                if (EditorUtility.DisplayCancelableProgressBar("Level Generator",
-                        $"Level {plan.number}: {tried} boards, best {(best != null ? best.result.score.ToString("0.0") : "-")} (want {target:0.0})",
-                        (float)(timer.Elapsed.TotalSeconds / plan.seconds))) break;
-                tried++;
-                Candidate c = Build(plan, new System.Random(seed));
-                if (c == null) { unbuilt++; continue; }
-                c.seed = seed;
-                if (!EveryBlockCanLeaveAlone(c)) { unsolvable++; continue; }
-                var solver = new SolverLevel(c.rows, c.cols, c.tiles, c.blockMap, c.blocks, c.doors);
-                c.result = LevelEvaluator.Evaluate(solver, $"Level_{plan.number:000}", new DifficultyWeights(), MaxStates);
-                if (!c.result.complete) { tooOpen++; continue; }
-                if (!c.result.solvable) { unsolvable++; continue; }
-                rated++;
-                if (strongest == null || c.result.score > strongest.result.score) strongest = c;
-                if (c.result.score < min) { tooEasy++; continue; }
-                if (best == null || Mathf.Abs(c.result.score - target) < Mathf.Abs(best.result.score - target)) best = c;
+
+            for (int seed = baseSeed + spec.levelNumber * 100000; timer.Elapsed.TotalSeconds < spec.searchSeconds; seed++) {
+                string status = $"Level {spec.levelNumber}: {stats.tried} boards, closest " +
+                                (best != null ? best.result.score.ToString("0.0") : "-") + $" (want {spec.targetScore:0.0})";
+                if (progress != null && progress((float)(timer.Elapsed.TotalSeconds / spec.searchSeconds), status)) {
+                    stats.canceled = true;
+                    break;
+                }
+                stats.tried++;
+
+                GeneratedLevel level = Build(spec, new System.Random(seed));
+                if (level == null) { stats.unbuilt++; continue; }
+                level.seed = seed;
+                if (!EveryBlockCanLeaveAlone(level)) { stats.unsolvable++; continue; }
+
+                var solver = new SolverLevel(level.rows, level.cols, level.tiles, level.blockMap, level.blocks, level.doors);
+                level.result = LevelEvaluator.Evaluate(solver, $"Level_{spec.levelNumber:000}", weights, maxStates);
+                if (!level.result.complete) { stats.tooOpen++; continue; }
+                if (!level.result.solvable) { stats.unsolvable++; continue; }
+                stats.rated++;
+
+                float miss = Mathf.Abs(level.result.score - spec.targetScore);
+                if (best == null || miss < Mathf.Abs(best.result.score - spec.targetScore)) best = level;
+                if (miss <= band) {
+                    stats.hit = true;
+                    break;
+                }
             }
-            why = $"{tried} boards: {unbuilt} couldn't get doors, {tooOpen} too open to rate, {unsolvable} unsolvable, " +
-                  $"{tooEasy} rated but too easy, strongest {(strongest != null ? strongest.result.score.ToString("0.00") : "-")}";
-            return best ?? strongest;
+            return best;
         }
 
-        // A random packed board, or null if the blocks couldn't all get doors.
-        static Candidate Build(Plan plan, System.Random rng) {
-            int rows = plan.rows, cols = plan.cols, n = rows * cols;
+        // A random board for the spec, or null if the blocks or doors didn't fit.
+        public static GeneratedLevel Build(LevelSpec spec, System.Random rng) {
+            int rows = spec.rows, cols = spec.cols, n = rows * cols;
+            GeneratedFeatures f = spec.features;
             var tiles = Enumerable.Repeat((int)TileTypeId.Floor, n).ToArray();
             var blockMap = new int[n];
-            for (int w = 0; w < plan.walls; w++) {
-                // Keep walls off the edges so no door lane is blocked for good.
-                int r = rng.Next(1, rows - 1), c = rng.Next(1, cols - 1);
-                tiles[r * cols + c] = (int)TileTypeId.Wall;
-            }
 
-            int id = 0;
+            // Walls go on distinct inner cells, off the edges, so no door lane is blocked for good.
+            var inner = new List<int>();
+            for (int r = 1; r < rows - 1; r++) for (int c = 1; c < cols - 1; c++) inner.Add(r * cols + c);
+            foreach (int cell in inner.OrderBy(_ => rng.Next()).Take(spec.walls)) tiles[cell] = (int)TileTypeId.Wall;
+
+            int colors = Mathf.Clamp(spec.colors, 1, AllColors.Length);
+            int wanted = rng.Next(spec.blocksMin, Mathf.Max(spec.blocksMin, spec.blocksMax) + 1);
+            wanted = Mathf.Max(wanted, colors); // every color needs a block
             var shapes = new List<Vector2Int[]>();
-            int wanted = rng.Next(plan.blocksMin, plan.blocksMax + 1);
-            for (int attempt = 0; attempt < 400 && id < wanted; attempt++) {
+            for (int attempt = 0; attempt < 400 && shapes.Count < wanted; attempt++) {
                 var shape = Shapes[rng.Next(Shapes.Length)];
                 int ar = rng.Next(rows), ac = rng.Next(cols);
                 bool fits = shape.All(o => {
@@ -160,43 +174,73 @@ namespace Assets.Script.LevelFolder.Editor {
                     return r < rows && c < cols && tiles[r * cols + c] == (int)TileTypeId.Floor && blockMap[r * cols + c] == 0;
                 });
                 if (!fits) continue;
-                id++;
-                foreach (var o in shape) blockMap[(ar + o.y) * cols + ac + o.x] = id;
                 shapes.Add(shape);
+                foreach (var o in shape) blockMap[(ar + o.y) * cols + ac + o.x] = shapes.Count;
             }
-            if (id < wanted) return null;
+            if (shapes.Count < wanted) return null;
 
-            // Colors: every color used at least once, the rest random.
-            var palette = new[] { BlockColor.Red, BlockColor.Blue, BlockColor.Green, BlockColor.Yellow,
-                                  BlockColor.Purple, BlockColor.Orange, BlockColor.Cyan, BlockColor.Pink }
-                          .OrderBy(_ => rng.Next()).Take(plan.colors).ToArray();
-            var blocks = new List<BlockData>();
-            for (int b = 0; b < id; b++) {
-                BlockColor color = b < palette.Length ? palette[b] : palette[rng.Next(palette.Length)];
-                blocks.Add(new BlockData { id = b + 1, color = color });
+            // Shuffle which painted shape gets which color: one block per color first, the rest random.
+            var palette = AllColors.OrderBy(_ => rng.Next()).Take(colors).ToArray();
+            var movers = Enumerable.Range(0, shapes.Count).OrderBy(_ => rng.Next()).ToList();
+            var blocks = new BlockData[shapes.Count];
+            for (int k = 0; k < movers.Count; k++) {
+                int b = movers[k];
+                blocks[b] = new BlockData { id = b + 1, color = k < palette.Length ? palette[k] : palette[rng.Next(palette.Length)] };
             }
-            // Shuffle which shape gets which color; ids stay matched to the painted shapes.
-            blocks = blocks.OrderBy(_ => rng.Next()).ToList();
-            for (int b = 0; b < id; b++) blocks[b].id = b + 1;
 
-            // One door per color on a random side, just wide enough for that color's widest block.
+            // Features go on distinct movable blocks; if there aren't enough, the later ones get fewer.
+            var free = movers.OrderBy(_ => rng.Next()).ToList();
+            int Take() {
+                if (free.Count == 0) return -1;
+                int b = free[0];
+                free.RemoveAt(0);
+                return b;
+            }
+            for (int i = 0; i < f.stacked; i++) {
+                int b = Take();
+                if (b < 0) break;
+                var stack = new StackFeatureData();
+                int layers = RandomRange(rng, f.stackLayersMin, f.stackLayersMax);
+                BlockColor previous = blocks[b].color;
+                for (int l = 0; l < layers; l++) {
+                    // Different from the color above it, so each peel asks for another door.
+                    var options = palette.Where(c => c != previous).ToArray();
+                    if (options.Length == 0) break;
+                    previous = options[rng.Next(options.Length)];
+                    stack.layersBelow.Add(previous);
+                }
+                if (stack.layersBelow.Count > 0) blocks[b].features.Add(stack);
+            }
+            for (int i = 0; i < f.locked; i++) {
+                int b = Take();
+                if (b < 0) break;
+                blocks[b].features.Add(new LockFeatureData { movesToUnlock = RandomRange(rng, f.lockMovesMin, f.lockMovesMax) });
+            }
+            for (int i = 0; i < f.covered; i++) {
+                int b = Take();
+                if (b < 0) break;
+                blocks[b].features.Add(new CoverFeatureData { movesToReveal = RandomRange(rng, f.coverMovesMin, f.coverMovesMax) });
+            }
+
+            // One door per color on a random side, wide enough for every block that leaves (or peels) through it.
             var used = new Dictionary<BoardSide, bool[]> {
                 { BoardSide.Top, new bool[cols] }, { BoardSide.Bottom, new bool[cols] },
                 { BoardSide.Left, new bool[rows] }, { BoardSide.Right, new bool[rows] },
             };
             var doors = new List<DoorData>();
             foreach (var color in palette) {
-                var mine = Enumerable.Range(0, id).Where(b => blocks[b].color == color).ToList();
+                var users = movers.Where(b => blocks[b].color == color || LayersOf(blocks[b]).Contains(color)).ToList();
+                if (users.Count == 0) continue;
                 bool placed = false;
-                foreach (var side in ((BoardSide[])System.Enum.GetValues(typeof(BoardSide))).OrderBy(_ => rng.Next())) {
+                foreach (var side in ((BoardSide[])Enum.GetValues(typeof(BoardSide))).OrderBy(_ => rng.Next())) {
                     bool horizontal = side == BoardSide.Top || side == BoardSide.Bottom;
                     int edge = horizontal ? cols : rows;
-                    int length = mine.Max(b => horizontal ? shapes[b].Max(o => o.x) + 1 : shapes[b].Max(o => o.y) + 1);
-                    var free = Enumerable.Range(0, edge - length + 1)
-                                         .Where(s => Enumerable.Range(s, length).All(k => !used[side][k]))
-                                         .ToList();
-                    if (free.Count == 0) continue;
-                    int start = free[rng.Next(free.Count)];
+                    int length = users.Max(b => horizontal ? shapes[b].Max(o => o.x) + 1 : shapes[b].Max(o => o.y) + 1);
+                    var starts = Enumerable.Range(0, Mathf.Max(0, edge - length + 1))
+                                           .Where(s => Enumerable.Range(s, length).All(k => !used[side][k]))
+                                           .ToList();
+                    if (starts.Count == 0) continue;
+                    int start = starts[rng.Next(starts.Count)];
                     for (int k = start; k < start + length; k++) used[side][k] = true;
                     doors.Add(new DoorData { side = side, start = start, length = length, color = color });
                     placed = true;
@@ -204,40 +248,56 @@ namespace Assets.Script.LevelFolder.Editor {
                 }
                 if (!placed) return null;
             }
-            return new Candidate { rows = rows, cols = cols, tiles = tiles, blockMap = blockMap, blocks = blocks, doors = doors };
+
+            return new GeneratedLevel {
+                rows = rows, cols = cols, tiles = tiles, blockMap = blockMap, blocks = blocks.ToList(), doors = doors,
+            };
         }
 
-        // Cheap filter before the full search: with the other blocks gone, can each block reach its door
-        // around the walls? A board failing this can't be solved, and rating it fully costs the most time.
-        static bool EveryBlockCanLeaveAlone(Candidate c) {
-            foreach (var block in c.blocks) {
-                var map = c.blockMap.Select(v => v == block.id ? v : 0).ToArray();
-                var solo = new SolverLevel(c.rows, c.cols, c.tiles, map, new List<BlockData> { block },
-                                           c.doors.Where(d => d.color == block.color).ToList());
-                if (!LevelEvaluator.Evaluate(solo, "solo", new DifficultyWeights(), 1000).solvable) return false;
+        // Cheap filter before the full search: with only the walls around, can each block reach its door(s)?
+        // Lock and Cover are left out here: alone, no other move would ever tick them.
+        // A board failing this can't be solved, and rating it fully is what costs the most time.
+        static bool EveryBlockCanLeaveAlone(GeneratedLevel level) {
+            foreach (var block in level.blocks) {
+                var solo = new BlockData { id = block.id, color = block.color };
+                solo.features.AddRange(block.features.OfType<StackFeatureData>());
+                var map = level.blockMap.Select(v => v == block.id ? v : 0).ToArray();
+                var solver = new SolverLevel(level.rows, level.cols, level.tiles, map, new List<BlockData> { solo }, level.doors);
+                if (!LevelEvaluator.Evaluate(solver, "solo", new DifficultyWeights(), 5000).solvable) return false;
             }
             return true;
         }
 
-        static LevelSO LoadLevel(int number) =>
-            AssetDatabase.FindAssets("t:LevelSO", new[] { Folder })
-                         .Select(g => AssetDatabase.LoadAssetAtPath<LevelSO>(AssetDatabase.GUIDToAssetPath(g)))
-                         .FirstOrDefault(l => l != null && l.levelNumber == number);
+        static IEnumerable<BlockColor> LayersOf(BlockData block) =>
+            block.features.OfType<StackFeatureData>().SelectMany(s => s.layersBelow);
 
-        static void Save(int number, Candidate c) {
-            string path = $"{Folder}/Level_{number:000}.asset";
+        static int RandomRange(System.Random rng, int min, int max) => rng.Next(min, Mathf.Max(min, max) + 1);
+
+        static void EnsureFolder(string folder) {
+            if (AssetDatabase.IsValidFolder(folder)) return;
+            int slash = folder.LastIndexOf('/');
+            string parent = folder.Substring(0, slash);
+            EnsureFolder(parent);
+            AssetDatabase.CreateFolder(parent, folder.Substring(slash + 1));
+        }
+
+        // Writes the level to folder/Level_NNN.asset, replacing one that's already there.
+        public static string Save(string folder, int number, GeneratedLevel g) {
+            EnsureFolder(folder);
+            string path = $"{folder}/Level_{number:000}.asset";
             var level = AssetDatabase.LoadAssetAtPath<LevelSO>(path);
             bool fresh = level == null;
             if (fresh) level = ScriptableObject.CreateInstance<LevelSO>();
             level.levelNumber = number;
-            level.maxRows = c.rows;
-            level.maxCols = c.cols;
-            level.tiles = c.tiles;
-            level.blockMap = c.blockMap;
-            level.blocks = c.blocks;
-            level.doors = c.doors;
+            level.maxRows = g.rows;
+            level.maxCols = g.cols;
+            level.tiles = g.tiles;
+            level.blockMap = g.blockMap;
+            level.blocks = g.blocks;
+            level.doors = g.doors;
             if (fresh) AssetDatabase.CreateAsset(level, path);
             else EditorUtility.SetDirty(level);
+            return path;
         }
     }
 }
