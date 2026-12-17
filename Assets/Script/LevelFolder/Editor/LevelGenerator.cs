@@ -6,6 +6,7 @@ using System.Reflection;
 using Assets.Script.Features;
 using Assets.Script.LevelFolder.Evaluation;
 using UnityEditor;
+using UnityEditor.AddressableAssets;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder.Editor {
@@ -129,7 +130,8 @@ namespace Assets.Script.LevelFolder.Editor {
         // one found (null if none could be rated). progress gets 0..1 and a status line, returns true to cancel.
         public static GeneratedLevel Search(LevelSpec spec, DifficultyWeights weights, int maxStates, int baseSeed,
                                             out SearchStats stats, Func<float, string, bool> progress = null) {
-            stats = new SearchStats();
+            var st = new SearchStats(); // a local, since the stop check below can't use the out parameter
+            stats = st;
             GeneratedLevel best = null, current = null;
             float band = spec.targetScore * spec.tolerance;
             float Miss(GeneratedLevel g) => Mathf.Abs(g.result.score - spec.targetScore);
@@ -143,16 +145,27 @@ namespace Assets.Script.LevelFolder.Editor {
             int seed = baseSeed + spec.levelNumber * 100000;
             var rng = new System.Random(seed);
             var timer = Stopwatch.StartNew();
+            string status = "";
+            double lastProgress = -1;
 
-            while (timer.Elapsed.TotalSeconds < spec.searchSeconds) {
-                string status = $"Level {spec.levelNumber}: {stats.tried} boards, closest " +
+            // Asked during a rating too, so a long one stops when the time is up or the user cancels.
+            // The progress bar (and its Cancel button) is checked at most ten times a second.
+            bool ShouldStop() {
+                double now = timer.Elapsed.TotalSeconds;
+                if (st.canceled || now >= spec.searchSeconds) return true;
+                if (progress != null && now - lastProgress >= 0.1) {
+                    lastProgress = now;
+                    if (progress((float)(now / spec.searchSeconds), status)) st.canceled = true;
+                }
+                return st.canceled;
+            }
+
+            while (true) {
+                status = $"Level {spec.levelNumber}: {st.tried} boards, closest " +
                                 (best != null ? best.result.score.ToString("0.0") : "-") + $" (want {spec.targetScore:0.0})" +
                                 (current != null ? $", climbing from {current.result.score:0.0}" : ", looking for a start");
-                if (progress != null && progress((float)(timer.Elapsed.TotalSeconds / spec.searchSeconds), status)) {
-                    stats.canceled = true;
-                    break;
-                }
-                stats.tried++;
+                if (ShouldStop()) break;
+                st.tried++;
 
                 bool climbing = current != null;
                 GeneratedLevel level;
@@ -165,27 +178,32 @@ namespace Assets.Script.LevelFolder.Editor {
                 }
 
                 bool rated = false;
-                if (level == null) stats.unbuilt++;
-                else if (!EveryBlockCanLeaveAlone(level)) stats.unsolvable++;
+                if (level == null) st.unbuilt++;
+                else if (!EveryBlockCanLeaveAlone(level)) st.unsolvable++;
                 else {
                     var solver = new SolverLevel(level.rows, level.cols, level.tiles, level.blockMap, level.blocks, level.doors);
-                    level.result = LevelEvaluator.Evaluate(solver, $"Level_{spec.levelNumber:000}", weights, maxStates);
-                    if (!level.result.complete) stats.tooOpen++;
-                    else if (!level.result.solvable) stats.unsolvable++;
+                    level.result = LevelEvaluator.Evaluate(solver, $"Level_{spec.levelNumber:000}", weights, maxStates,
+                                                           _ => ShouldStop());
+                    if (st.canceled || (timer.Elapsed.TotalSeconds >= spec.searchSeconds && !level.result.complete)) {
+                        st.tried--; // stopped part way: not a board that was rated
+                        break;
+                    }
+                    if (!level.result.complete) st.tooOpen++;
+                    else if (!level.result.solvable) st.unsolvable++;
                     else rated = true;
                 }
 
                 if (!rated) {
                     if (!climbing) failedStarts++;
-                    else if (++stale >= StaleLimit) Restart(ref current, ref stale, stats);
+                    else if (++stale >= StaleLimit) Restart(ref current, ref stale, st);
                     continue;
                 }
-                stats.rated++;
+                st.rated++;
                 if (!climbing) failedStarts = 0;
 
                 if (Better(level, best)) best = level;
                 if (InRange(level) && Miss(level) <= band) {
-                    stats.hit = true;
+                    st.hit = true;
                     break;
                 }
 
@@ -195,11 +213,11 @@ namespace Assets.Script.LevelFolder.Editor {
                 } else if (Better(level, current)) {
                     current = level;
                     stale = 0;
-                    stats.improved++;
+                    st.improved++;
                 } else {
                     // A change that's just as close is taken too, so the climb can cross flat stretches.
                     if (Miss(level) == Miss(current)) current = level;
-                    if (++stale >= StaleLimit) Restart(ref current, ref stale, stats);
+                    if (++stale >= StaleLimit) Restart(ref current, ref stale, st);
                 }
             }
             return best;
@@ -576,7 +594,35 @@ namespace Assets.Script.LevelFolder.Editor {
             level.doors = g.doors;
             if (fresh) AssetDatabase.CreateAsset(level, path);
             else EditorUtility.SetDirty(level);
+            MakeLoadable(path);
             return path;
+        }
+
+        // Must match the label GamePlayController loads levels by.
+        public const string LevelLabel = "Level";
+
+        // Makes sure the game will load the level: it needs the Level label, either on the asset itself or on
+        // an Addressables folder entry it sits in (Assets/Levels has one). A level saved anywhere else is
+        // added to the default group with the label.
+        static void MakeLoadable(string path) {
+            var settings = AddressableAssetSettingsDefaultObject.Settings;
+            if (settings == null) {
+                UnityEngine.Debug.LogWarning($"{path}: Addressables isn't set up, so the game won't find this level.");
+                return;
+            }
+            for (string at = path; !string.IsNullOrEmpty(at); at = System.IO.Path.GetDirectoryName(at)?.Replace('\\', '/')) {
+                var entry = settings.FindAssetEntry(AssetDatabase.AssetPathToGUID(at));
+                if (entry == null) continue;
+                if (at == path) entry.SetLabel(LevelLabel, true, true); // the level's own entry: just label it
+                else if (!entry.labels.Contains(LevelLabel)) {
+                    UnityEngine.Debug.LogWarning($"{path} is in Addressables entry {at} without the \"{LevelLabel}\" label, " +
+                                                 "so the game won't load it. Add the label there or save to Assets/Levels.");
+                }
+                return;
+            }
+            var added = settings.CreateOrMoveEntry(AssetDatabase.AssetPathToGUID(path), settings.DefaultGroup);
+            added.SetLabel(LevelLabel, true, true);
+            UnityEngine.Debug.Log($"{path}: added to Addressables group {settings.DefaultGroup.Name} with the \"{LevelLabel}\" label.");
         }
     }
 }
