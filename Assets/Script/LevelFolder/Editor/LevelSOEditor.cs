@@ -33,6 +33,7 @@ namespace Assets.Script.LevelFolder.Editor {
         int tileBrush = (int)TileTypeId.Floor;
         int blockBrush = 1; // 0 = erase
         List<string> validationErrors; // null until Validate is pressed
+        Evaluation.LevelDifficultyResult difficulty; // null until Evaluate difficulty is pressed
 
         void OnEnable() {
             levelNumberProp = serializedObject.FindProperty("levelNumber");
@@ -354,12 +355,40 @@ namespace Assets.Script.LevelFolder.Editor {
                 validationErrors = Validate((LevelSO)target);
             }
 
-            if (validationErrors == null) return;
-            if (validationErrors.Count == 0) {
-                EditorGUILayout.HelpBox("Level is valid.", MessageType.Info);
-            } else {
-                EditorGUILayout.HelpBox(string.Join("\n", validationErrors), MessageType.Warning);
+            if (validationErrors != null) {
+                if (validationErrors.Count == 0) {
+                    EditorGUILayout.HelpBox("Level is valid.", MessageType.Info);
+                } else {
+                    EditorGUILayout.HelpBox(string.Join("\n", validationErrors), MessageType.Warning);
+                }
             }
+
+            DrawDifficulty();
+        }
+
+        void DrawDifficulty() {
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("Evaluate difficulty", GUILayout.Height(24))) {
+                difficulty = LevelDifficultyWindow.EvaluateWithProgress((LevelSO)target, new Evaluation.DifficultyWeights(), 200000);
+            }
+            if (GUILayout.Button("All levels…", GUILayout.Height(24), GUILayout.Width(90))) LevelDifficultyWindow.Open();
+            EditorGUILayout.EndHorizontal();
+
+            if (difficulty == null) return;
+            if (!difficulty.solvable || !difficulty.complete) {
+                string text = difficulty.complete ? "No solution." : "Search incomplete.";
+                if (difficulty.optimalMoves >= 0) text += $" Shortest solution: {difficulty.optimalMoves} moves.";
+                EditorGUILayout.HelpBox(text, difficulty.solvable ? MessageType.Warning : MessageType.Error);
+            } else {
+                var r = difficulty;
+                EditorGUILayout.HelpBox(
+                    $"Score {r.score:0.0}  ·  {r.optimalMoves} moves: {r.forcedMoves} forced, {r.obviousMoves} obvious, " +
+                    $"{r.decisionMoves} decisions, {r.counterIntuitiveMoves} counter-intuitive\n" +
+                    $"Dependency depth {r.dependencyDepth}  ·  {r.blocksMoved} blocks move  ·  " +
+                    $"dead ends {r.deadEndRatio * 100f:0}%  ·  {r.reachableStates:N0} positions",
+                    MessageType.Info);
+            }
+            LevelDifficultyWindow.DrawDetails(difficulty);
         }
 
         // Problems that would make the level unbuildable or unplayable. Empty list = OK.
