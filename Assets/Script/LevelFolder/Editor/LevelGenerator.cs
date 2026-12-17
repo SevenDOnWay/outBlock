@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using Assets.Script.Features;
 using Assets.Script.LevelFolder.Evaluation;
 using UnityEditor;
@@ -105,49 +106,327 @@ namespace Assets.Script.LevelFolder.Editor {
         static Vector2Int V(int x, int y) => new Vector2Int(x, y);
 
         public sealed class SearchStats {
-            public int tried, unbuilt, unsolvable, tooOpen, rated;
+            public int tried, unbuilt, unsolvable, tooOpen, rated, improved, restarts;
             public bool hit, canceled;
             public override string ToString() =>
-                $"{tried} boards: {unbuilt} couldn't be laid out, {unsolvable} unsolvable, {tooOpen} too open to rate, {rated} rated";
+                $"{tried} boards: {unbuilt} couldn't be laid out, {unsolvable} unsolvable, {tooOpen} too open to rate, {rated} rated; " +
+                $"{improved} improvements over {restarts + (rated > 0 ? 1 : 0)} climb(s)";
         }
 
-        // Keeps building boards until one lands within the spec's tolerance or the time runs out, and returns
-        // the closest one found (null if none could be rated). progress gets 0..1 and a status line, returns true to cancel.
+        // Changes in a row that don't get closer to the target before the climb starts over from a new random board.
+        const int StaleLimit = 60;
+
+        // Random boards in a row that can't be solved before the start is built sparser (one block per color);
+        // the climb then adds blocks back up to the spec's count.
+        const int SparseStartAfter = 40;
+
+        // Finds a board for the spec by climbing: start from a random board that can be solved, then keep
+        // making small changes to it (move or reshape a block, move a wall or door, swap colors, move a feature)
+        // and keep each change that brings the score closer to the target. Random boards are mostly unsolvable,
+        // and the harder the target the rarer a lucky one gets; a change to a solvable board usually stays
+        // solvable. When the climb stops getting closer it starts over from a new random board.
+        // Stops when a board lands within the spec's tolerance or the time runs out, and returns the closest
+        // one found (null if none could be rated). progress gets 0..1 and a status line, returns true to cancel.
         public static GeneratedLevel Search(LevelSpec spec, DifficultyWeights weights, int maxStates, int baseSeed,
                                             out SearchStats stats, Func<float, string, bool> progress = null) {
             stats = new SearchStats();
-            GeneratedLevel best = null;
+            GeneratedLevel best = null, current = null;
             float band = spec.targetScore * spec.tolerance;
+            float Miss(GeneratedLevel g) => Mathf.Abs(g.result.score - spec.targetScore);
+            // A board with fewer blocks than the spec asks for only counts as best while nothing in range is found.
+            bool InRange(GeneratedLevel g) => g.blocks.Count >= Mathf.Min(spec.blocksMin, spec.blocksMax);
+            bool Better(GeneratedLevel g, GeneratedLevel than) =>
+                than == null || (InRange(g) != InRange(than) ? InRange(g) : Miss(g) < Miss(than));
+            LevelSpec sparse = spec.Clone();
+            sparse.blocksMin = sparse.blocksMax = Mathf.Min(spec.colors, spec.blocksMin);
+            int stale = 0, failedStarts = 0;
+            int seed = baseSeed + spec.levelNumber * 100000;
+            var rng = new System.Random(seed);
             var timer = Stopwatch.StartNew();
 
-            for (int seed = baseSeed + spec.levelNumber * 100000; timer.Elapsed.TotalSeconds < spec.searchSeconds; seed++) {
+            while (timer.Elapsed.TotalSeconds < spec.searchSeconds) {
                 string status = $"Level {spec.levelNumber}: {stats.tried} boards, closest " +
-                                (best != null ? best.result.score.ToString("0.0") : "-") + $" (want {spec.targetScore:0.0})";
+                                (best != null ? best.result.score.ToString("0.0") : "-") + $" (want {spec.targetScore:0.0})" +
+                                (current != null ? $", climbing from {current.result.score:0.0}" : ", looking for a start");
                 if (progress != null && progress((float)(timer.Elapsed.TotalSeconds / spec.searchSeconds), status)) {
                     stats.canceled = true;
                     break;
                 }
                 stats.tried++;
 
-                GeneratedLevel level = Build(spec, new System.Random(seed));
-                if (level == null) { stats.unbuilt++; continue; }
-                level.seed = seed;
-                if (!EveryBlockCanLeaveAlone(level)) { stats.unsolvable++; continue; }
+                bool climbing = current != null;
+                GeneratedLevel level;
+                if (climbing) {
+                    level = Mutate(current, spec, rng);
+                } else {
+                    level = Build(failedStarts >= SparseStartAfter ? sparse : spec, new System.Random(seed));
+                    if (level != null) level.seed = seed;
+                    seed++;
+                }
 
-                var solver = new SolverLevel(level.rows, level.cols, level.tiles, level.blockMap, level.blocks, level.doors);
-                level.result = LevelEvaluator.Evaluate(solver, $"Level_{spec.levelNumber:000}", weights, maxStates);
-                if (!level.result.complete) { stats.tooOpen++; continue; }
-                if (!level.result.solvable) { stats.unsolvable++; continue; }
+                bool rated = false;
+                if (level == null) stats.unbuilt++;
+                else if (!EveryBlockCanLeaveAlone(level)) stats.unsolvable++;
+                else {
+                    var solver = new SolverLevel(level.rows, level.cols, level.tiles, level.blockMap, level.blocks, level.doors);
+                    level.result = LevelEvaluator.Evaluate(solver, $"Level_{spec.levelNumber:000}", weights, maxStates);
+                    if (!level.result.complete) stats.tooOpen++;
+                    else if (!level.result.solvable) stats.unsolvable++;
+                    else rated = true;
+                }
+
+                if (!rated) {
+                    if (!climbing) failedStarts++;
+                    else if (++stale >= StaleLimit) Restart(ref current, ref stale, stats);
+                    continue;
+                }
                 stats.rated++;
+                if (!climbing) failedStarts = 0;
 
-                float miss = Mathf.Abs(level.result.score - spec.targetScore);
-                if (best == null || miss < Mathf.Abs(best.result.score - spec.targetScore)) best = level;
-                if (miss <= band) {
+                if (Better(level, best)) best = level;
+                if (InRange(level) && Miss(level) <= band) {
                     stats.hit = true;
                     break;
                 }
+
+                if (!climbing) {
+                    current = level;
+                    stale = 0;
+                } else if (Better(level, current)) {
+                    current = level;
+                    stale = 0;
+                    stats.improved++;
+                } else {
+                    // A change that's just as close is taken too, so the climb can cross flat stretches.
+                    if (Miss(level) == Miss(current)) current = level;
+                    if (++stale >= StaleLimit) Restart(ref current, ref stale, stats);
+                }
             }
             return best;
+        }
+
+        static void Restart(ref GeneratedLevel current, ref int stale, SearchStats stats) {
+            current = null;
+            stale = 0;
+            stats.restarts++;
+        }
+
+        // ---- Changes for the climb ----
+
+        // A copy of the level with one small random change, or null if none could be made.
+        static GeneratedLevel Mutate(GeneratedLevel level, LevelSpec spec, System.Random rng) {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                GeneratedLevel copy = Copy(level);
+                bool changed;
+                switch (rng.Next(10)) {
+                    case 8: changed = copy.blocks.Count < spec.blocksMax && AddBlock(copy, rng); break;
+                    case 9: changed = copy.blocks.Count > spec.blocksMin && RemoveBlock(copy, rng); break;
+                    case 0: case 1: changed = MoveBlock(copy, rng, reshape: false); break;
+                    case 2: changed = MoveBlock(copy, rng, reshape: true); break;
+                    case 3: changed = MoveWall(copy, rng); break;
+                    case 4: changed = SwapColors(copy, rng); break;
+                    case 5: changed = MoveDoor(copy, rng); break;
+                    default: changed = ChangeFeature(copy, spec.features, rng); break;
+                }
+                if (changed && FitDoors(copy, rng)) return copy;
+            }
+            return null;
+        }
+
+        // Moves one block somewhere else, keeping its shape or (reshape) giving it a new one.
+        static bool MoveBlock(GeneratedLevel g, System.Random rng, bool reshape) {
+            if (g.blocks.Count == 0) return false;
+            int id = g.blocks[rng.Next(g.blocks.Count)].id;
+            Vector2Int[] shape = reshape ? Shapes[rng.Next(Shapes.Length)] : ShapeOf(CellsOf(g, id));
+            return MoveBlock(g, id, shape, rng);
+        }
+
+        // Puts block id (taken off the board first) with the given shape at a random free spot.
+        static bool MoveBlock(GeneratedLevel g, int id, Vector2Int[] shape, System.Random rng) {
+            for (int i = 0; i < g.blockMap.Length; i++) if (g.blockMap[i] == id) g.blockMap[i] = 0;
+            for (int attempt = 0; attempt < 40; attempt++) {
+                int ar = rng.Next(g.rows), ac = rng.Next(g.cols);
+                bool fits = shape.All(o => {
+                    int r = ar + o.y, c = ac + o.x;
+                    return r < g.rows && c < g.cols && g.tiles[r * g.cols + c] == (int)TileTypeId.Floor && g.blockMap[r * g.cols + c] == 0;
+                });
+                if (!fits) continue;
+                foreach (var o in shape) g.blockMap[(ar + o.y) * g.cols + ac + o.x] = id;
+                return true;
+            }
+            return false;
+        }
+
+        // Adds a block of a color already in use, somewhere free.
+        static bool AddBlock(GeneratedLevel g, System.Random rng) {
+            BlockColor[] palette = Palette(g);
+            if (palette.Length == 0) return false;
+            var block = new BlockData { id = g.blocks.Max(b => b.id) + 1, color = palette[rng.Next(palette.Length)] };
+            g.blocks.Add(block);
+            return MoveBlock(g, block.id, Shapes[rng.Next(Shapes.Length)], rng);
+        }
+
+        // Removes a plain block whose color another block still has, so every door keeps its use.
+        static bool RemoveBlock(GeneratedLevel g, System.Random rng) {
+            var spare = g.blocks.Where(b => b.features.Count == 0 && g.blocks.Count(o => o.color == b.color) > 1).ToList();
+            if (spare.Count == 0) return false;
+            BlockData block = spare[rng.Next(spare.Count)];
+            for (int i = 0; i < g.blockMap.Length; i++) if (g.blockMap[i] == block.id) g.blockMap[i] = 0;
+            g.blocks.Remove(block);
+            return true;
+        }
+
+        // Moves one wall to another free inner cell (the wall count stays the same).
+        static bool MoveWall(GeneratedLevel g, System.Random rng) {
+            var walls = new List<int>();
+            var free = new List<int>();
+            for (int r = 1; r < g.rows - 1; r++) {
+                for (int c = 1; c < g.cols - 1; c++) {
+                    int i = r * g.cols + c;
+                    if (g.tiles[i] == (int)TileTypeId.Wall) walls.Add(i);
+                    else if (g.tiles[i] == (int)TileTypeId.Floor && g.blockMap[i] == 0) free.Add(i);
+                }
+            }
+            if (walls.Count == 0 || free.Count == 0) return false;
+            g.tiles[walls[rng.Next(walls.Count)]] = (int)TileTypeId.Floor;
+            g.tiles[free[rng.Next(free.Count)]] = (int)TileTypeId.Wall;
+            return true;
+        }
+
+        // Swaps the colors of two blocks (every color still has its block).
+        static bool SwapColors(GeneratedLevel g, System.Random rng) {
+            if (g.blocks.Count < 2) return false;
+            BlockData a = g.blocks[rng.Next(g.blocks.Count)], b = g.blocks[rng.Next(g.blocks.Count)];
+            if (a.color == b.color) return false;
+            (a.color, b.color) = (b.color, a.color);
+            FixStackLayers(a, g, rng);
+            FixStackLayers(b, g, rng);
+            return true;
+        }
+
+        // Takes one door away; FitDoors then puts it back somewhere random.
+        static bool MoveDoor(GeneratedLevel g, System.Random rng) {
+            if (g.doors.Count == 0) return false;
+            g.doors.RemoveAt(rng.Next(g.doors.Count));
+            return true;
+        }
+
+        // Re-rolls a feature's moves or layers, or moves a block's features to a block that has none.
+        static bool ChangeFeature(GeneratedLevel g, GeneratedFeatures f, System.Random rng) {
+            var featured = g.blocks.Where(b => b.features.Count > 0).ToList();
+            if (featured.Count == 0) return false;
+            BlockData from = featured[rng.Next(featured.Count)];
+            if (rng.Next(2) == 0) {
+                var plain = g.blocks.Where(b => b.features.Count == 0).ToList();
+                if (plain.Count == 0) return false;
+                BlockData to = plain[rng.Next(plain.Count)];
+                to.features.AddRange(from.features);
+                from.features.Clear();
+                FixStackLayers(to, g, rng);
+                return true;
+            }
+            foreach (var feature in from.features) {
+                switch (feature) {
+                    case LockFeatureData l: l.movesToUnlock = RandomRange(rng, f.lockMovesMin, f.lockMovesMax); break;
+                    case CoverFeatureData c: c.movesToReveal = RandomRange(rng, f.coverMovesMin, f.coverMovesMax); break;
+                    case StackFeatureData st: RollLayers(st, from.color, st.layersBelow.Count, Palette(g), rng); break;
+                }
+            }
+            return true;
+        }
+
+        // After a block's color changed: its first stack layer must differ from it, so each peel needs another door.
+        static void FixStackLayers(BlockData block, GeneratedLevel g, System.Random rng) {
+            foreach (var stack in block.features.OfType<StackFeatureData>()) {
+                if (stack.layersBelow.Count > 0 && stack.layersBelow[0] == block.color) {
+                    RollLayers(stack, block.color, stack.layersBelow.Count, Palette(g), rng);
+                }
+            }
+        }
+
+        static void RollLayers(StackFeatureData stack, BlockColor top, int count, BlockColor[] palette, System.Random rng) {
+            stack.layersBelow.Clear();
+            BlockColor previous = top;
+            for (int l = 0; l < count; l++) {
+                var options = palette.Where(c => c != previous).ToArray();
+                if (options.Length == 0) break;
+                previous = options[rng.Next(options.Length)];
+                stack.layersBelow.Add(previous);
+            }
+        }
+
+        static BlockColor[] Palette(GeneratedLevel g) => g.blocks.Select(b => b.color).Distinct().ToArray();
+
+        // Makes the doors fit the blocks again: one door per color in use, wide enough for every block that
+        // leaves or peels through it. Doors that still fit stay where they are. False if a door has no room.
+        static bool FitDoors(GeneratedLevel g, System.Random rng) {
+            var needed = new HashSet<BlockColor>(g.blocks.SelectMany(b => LayersOf(b).Prepend(b.color)));
+            g.doors.RemoveAll(d => !needed.Contains(d.color));
+            foreach (var color in needed) {
+                var users = g.blocks.Where(b => b.color == color || LayersOf(b).Contains(color))
+                                    .Select(b => ShapeOf(CellsOf(g, b.id))).ToList();
+                int Width(bool horizontal) => users.Max(sh => horizontal ? sh.Max(o => o.x) + 1 : sh.Max(o => o.y) + 1);
+
+                DoorData door = g.doors.FirstOrDefault(d => d.color == color);
+                if (door != null) {
+                    bool horizontal = door.side == BoardSide.Top || door.side == BoardSide.Bottom;
+                    if (door.length >= Width(horizontal)) continue;
+                    g.doors.Remove(door);
+                }
+                bool placed = false;
+                foreach (var side in ((BoardSide[])Enum.GetValues(typeof(BoardSide))).OrderBy(_ => rng.Next())) {
+                    bool horizontal = side == BoardSide.Top || side == BoardSide.Bottom;
+                    int edge = horizontal ? g.cols : g.rows;
+                    int length = Width(horizontal);
+                    var taken = new bool[edge];
+                    foreach (var d in g.doors.Where(d => d.side == side)) {
+                        for (int k = d.start; k < d.start + d.length && k < edge; k++) taken[k] = true;
+                    }
+                    var starts = Enumerable.Range(0, Mathf.Max(0, edge - length + 1))
+                                           .Where(st => Enumerable.Range(st, length).All(k => !taken[k]))
+                                           .ToList();
+                    if (starts.Count == 0) continue;
+                    g.doors.Add(new DoorData { side = side, start = starts[rng.Next(starts.Count)], length = length, color = color });
+                    placed = true;
+                    break;
+                }
+                if (!placed) return false;
+            }
+            return true;
+        }
+
+        static List<Vector2Int> CellsOf(GeneratedLevel g, int id) {
+            var cells = new List<Vector2Int>();
+            for (int i = 0; i < g.blockMap.Length; i++) {
+                if (g.blockMap[i] == id) cells.Add(new Vector2Int(i % g.cols, i / g.cols));
+            }
+            return cells;
+        }
+
+        // Cells as offsets from their top-left corner.
+        static Vector2Int[] ShapeOf(List<Vector2Int> cells) {
+            int minX = cells.Min(c => c.x), minY = cells.Min(c => c.y);
+            return cells.Select(c => new Vector2Int(c.x - minX, c.y - minY)).ToArray();
+        }
+
+        static readonly MethodInfo MemberwiseCloneMethod =
+            typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        static GeneratedLevel Copy(GeneratedLevel g) => new GeneratedLevel {
+            rows = g.rows, cols = g.cols, seed = g.seed,
+            tiles = (int[])g.tiles.Clone(),
+            blockMap = (int[])g.blockMap.Clone(),
+            blocks = g.blocks.Select(b => new BlockData {
+                id = b.id, color = b.color,
+                features = b.features.Select(CopyFeature).ToList(),
+            }).ToList(),
+            doors = g.doors.Select(d => new DoorData { side = d.side, start = d.start, length = d.length, color = d.color }).ToList(),
+        };
+
+        static BlockFeatureData CopyFeature(BlockFeatureData feature) {
+            var copy = (BlockFeatureData)MemberwiseCloneMethod.Invoke(feature, null);
+            if (copy is StackFeatureData stack) stack.layersBelow = new List<BlockColor>(stack.layersBelow);
+            return copy;
         }
 
         // A random board for the spec, or null if the blocks or doors didn't fit.
