@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using Assets.Script.LevelFolder.Evaluation;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder.Editor {
@@ -30,14 +31,18 @@ namespace Assets.Script.LevelFolder.Editor {
             public LevelSpec easiest = new LevelSpec { rows = 6, cols = 6, colors = 4, blocksMin = 5, blocksMax = 6, walls = 4 };
             public LevelSpec hardest = new LevelSpec { rows = 7, cols = 7, colors = 5, blocksMin = 7, blocksMax = 8, walls = 5, searchSeconds = 120f };
 
+            // What the list's + button adds. Its number and target are worked out from the level above it.
+            public LevelSpec newLevel = new LevelSpec();
+
             public List<LevelSpec> levels = new List<LevelSpec>();
         }
 
         [SerializeField] Settings settings = new Settings();
         [SerializeField] List<string> lastReport = new List<string>();
-        [SerializeField] bool showFill = true, showAdvanced;
+        [SerializeField] bool showFill = true, showAdvanced, showTemplate;
 
         SerializedObject serialized;
+        ReorderableList levelList;
         Vector2 scroll;
 
         [MenuItem("Tools/Generate Levels")]
@@ -50,6 +55,50 @@ namespace Assets.Script.LevelFolder.Editor {
             }
             if (settings.levels.Count == 0) settings.fillFirstNumber = NextFreeNumber();
             serialized = new SerializedObject(this);
+            levelList = BuildLevelList();
+        }
+
+        // Like the default list, except + adds a level from the template instead of copying the last one.
+        ReorderableList BuildLevelList() {
+            SerializedProperty levels = serialized.FindProperty(nameof(settings)).FindPropertyRelative(nameof(Settings.levels));
+            var list = new ReorderableList(serialized, levels, true, true, true, true);
+            list.drawHeaderCallback = rect => EditorGUI.LabelField(rect, $"Levels ({levels.arraySize})");
+            list.elementHeightCallback = i => EditorGUI.GetPropertyHeight(levels.GetArrayElementAtIndex(i), true) + 4f;
+            list.drawElementCallback = (rect, i, active, focused) => {
+                SerializedProperty element = levels.GetArrayElementAtIndex(i);
+                rect.xMin += 10f; // room for the foldout arrow
+                rect.y += 2f;
+                EditorGUI.PropertyField(rect, element, new GUIContent(element.FindPropertyRelative(nameof(LevelSpec.label)).stringValue), true);
+            };
+            list.onAddCallback = _ => AddFromTemplate();
+            return list;
+        }
+
+        // Draws a class field's fields without its own foldout, leaving out the ones named in skip.
+        static void DrawChildren(SerializedProperty property, params string[] skip) {
+            SerializedProperty child = property.Copy();
+            SerializedProperty end = property.GetEndProperty();
+            bool enter = true;
+            while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end)) {
+                enter = false;
+                if (!skip.Contains(child.name)) EditorGUILayout.PropertyField(child, true);
+            }
+        }
+
+        void AddFromTemplate() {
+            serialized.ApplyModifiedProperties();
+            Undo.RecordObject(this, "Add level");
+            LevelSpec spec = settings.newLevel.Clone();
+            LevelSpec above = settings.levels.LastOrDefault();
+            if (above != null) {
+                spec.levelNumber = above.levelNumber + 1;
+                spec.targetScore = (float)Math.Round(above.targetScore * settings.fillGrowth, 1);
+            } else {
+                spec.levelNumber = NextFreeNumber();
+            }
+            spec.label = $"Level {spec.levelNumber} · target {spec.targetScore:0.0}";
+            settings.levels.Add(spec);
+            serialized.Update();
         }
 
         void OnDisable() => EditorPrefs.SetString(PrefsKey, JsonUtility.ToJson(settings));
@@ -83,7 +132,15 @@ namespace Assets.Script.LevelFolder.Editor {
 
             EditorGUILayout.Space(6);
             EditorGUILayout.LabelField("Levels to generate", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(s.FindPropertyRelative(nameof(Settings.levels)), true);
+            showTemplate = EditorGUILayout.Foldout(showTemplate, new GUIContent("New level template",
+                "What + adds. The number follows the last level in the list, and the target is its target × " +
+                "\"Score × per level\" (the template's own target is used for the first level)."), true);
+            if (showTemplate) {
+                EditorGUI.indentLevel++;
+                DrawChildren(s.FindPropertyRelative(nameof(Settings.newLevel)), nameof(LevelSpec.levelNumber));
+                EditorGUI.indentLevel--;
+            }
+            levelList.DoLayoutList();
 
             serialized.ApplyModifiedProperties();
 
