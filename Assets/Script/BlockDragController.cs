@@ -63,7 +63,7 @@ namespace Assets.Script {
 
         void HandleLevelLoaded(LevelSO level, LevelBuilder levelBuilder) {
             builder = levelBuilder;
-            board = new BoardState(level, levelBuilder.Blocks);
+            board = new BoardState(level, levelBuilder.Blocks, levelBuilder.Events);
             held = null;
             cleared = false;
         }

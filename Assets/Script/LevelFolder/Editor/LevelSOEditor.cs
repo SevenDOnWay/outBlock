@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Assets.Script.Features;
+using Assets.Script.Helper;
 using UnityEditor;
 using UnityEngine;
 
@@ -425,7 +426,87 @@ namespace Assets.Script.LevelFolder.Editor {
                     errors.Add($"Door {i} ({door.side}) runs off the board edge.");
                 }
             }
+
+            ValidateLockedDoors(level, cellsById.Keys, errors);
             return errors;
+        }
+
+        // Locked doors open after N blocks leave. Catch doors that can never open in time.
+        static void ValidateLockedDoors(LevelSO level, IEnumerable<int> paintedIds, List<string> errors) {
+            var doorColors = new HashSet<BlockColor>(level.doors.Where(d => d != null && d.color != BlockColor.None)
+                                                                .Select(d => d.color));
+            // Blocks that have to leave: painted, with a door of their real color.
+            var leaversByColor = new Dictionary<BlockColor, int>();
+            foreach (int id in paintedIds) {
+                BlockData block = FindBlock(level, id);
+                if (block == null || !doorColors.Contains(block.color)) continue;
+                leaversByColor.TryGetValue(block.color, out int n);
+                leaversByColor[block.color] = n + 1;
+            }
+            int leavers = leaversByColor.Values.Sum();
+
+            for (int i = 0; i < level.doors.Count; i++) {
+                var door = level.doors[i];
+                if (door == null || door.exitsToUnlock <= 0) continue;
+                if (door.exitsToUnlock >= leavers) {
+                    errors.Add($"Door {i} ({door.side}) needs {door.exitsToUnlock} exits to unlock, " +
+                               $"but only {leavers} block(s) can leave, so it never opens while it's needed.");
+                }
+            }
+
+            // If every door of a color is locked, blocks of that color can't leave until other colors have.
+            foreach (var pair in leaversByColor) {
+                var doors = level.doors.Where(d => d != null && d.color == pair.Key).ToList();
+                int earliest = doors.Min(d => d.exitsToUnlock);
+                int others = leavers - pair.Value;
+                if (earliest > others) {
+                    errors.Add($"Every {pair.Key} door is locked: the earliest opens after {earliest} exits, " +
+                               $"but only {others} non-{pair.Key} block(s) can leave first. Unsolvable.");
+                }
+            }
+
+            ValidateKeyDoors(level, paintedIds, errors);
+        }
+
+        // Key doors open when the block carrying their key leaves. That block has to exist and be able to leave.
+        static void ValidateKeyDoors(LevelSO level, IEnumerable<int> paintedIds, List<string> errors) {
+            var holders = new Dictionary<int, List<BlockData>>();
+            foreach (int id in paintedIds) {
+                BlockData block = FindBlock(level, id);
+                if (block?.features == null) continue;
+                foreach (var key in block.features.OfType<KeyFeatureData>()) {
+                    if (!holders.TryGetValue(key.keyId, out var list)) holders[key.keyId] = list = new List<BlockData>();
+                    list.Add(block);
+                }
+            }
+
+            // One key opens one door: each key id belongs to exactly one block and one door.
+            foreach (var pair in holders.Where(p => p.Value.Count > 1)) {
+                errors.Add($"Key {pair.Key} is on {pair.Value.Count} blocks " +
+                           $"({string.Join(", ", pair.Value.Select(b => b.id))}). Give each key its own id.");
+            }
+            foreach (var group in level.doors.Where(d => d != null && d.NeedsKey).GroupBy(d => d.keyId)
+                                             .Where(g => g.Count() > 1)) {
+                errors.Add($"Key {group.Key} is on {group.Count()} doors. One key opens one door: give each door its own id.");
+            }
+
+            for (int i = 0; i < level.doors.Count; i++) {
+                var door = level.doors[i];
+                if (door == null || !door.NeedsKey) continue;
+                if (!holders.TryGetValue(door.keyId, out var keyBlocks)) {
+                    errors.Add($"Door {i} ({door.side}) needs key {door.keyId}, but no block has a Key {door.keyId}. It never opens.");
+                    continue;
+                }
+                foreach (var holder in keyBlocks) {
+                    var exits = level.doors.Where(d => d != null && d.color == holder.color).ToList();
+                    if (exits.Count == 0) {
+                        errors.Add($"Block {holder.id} holds key {door.keyId} but has no {holder.color} door to leave through.");
+                    } else if (exits.All(d => d.keyId == door.keyId)) {
+                        errors.Add($"Block {holder.id} holds key {door.keyId}, but every {holder.color} door needs that " +
+                                   "same key. The key is locked behind its own door.");
+                    }
+                }
+            }
         }
 
         static bool IsConnected(List<Vector2Int> cells) {
