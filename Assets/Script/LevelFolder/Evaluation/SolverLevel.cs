@@ -7,7 +7,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
     public enum SolverMoveKind {
         Relocate, // dragged to another cell and released there
         Exit,     // left the board through a matching door
-        Peel,     // reached a matching door but a stack layer was peeled: the block stays, with its next color
+        Peel,     // the drag peeled one or more stack layers at matching doors: the block stays, with its next color
     }
 
     public sealed class SolverMove {
@@ -152,10 +152,9 @@ namespace Assets.Script.LevelFolder.Evaluation {
         public static int AnchorIndex(byte[] s, int b) => s[b * 2];
         int Counter(byte[] s) => s[stateSize - 1];
 
-        public BlockColor ColorOf(byte[] s, int b) {
-            int peeled = s[b * 2 + 1];
-            return peeled == 0 ? Blocks[b].BaseColor : Blocks[b].Layers[peeled - 1];
-        }
+        public BlockColor ColorOf(byte[] s, int b) => ColorAfterPeels(b, s[b * 2 + 1]);
+
+        BlockColor ColorAfterPeels(int b, int peeled) => peeled == 0 ? Blocks[b].BaseColor : Blocks[b].Layers[peeled - 1];
 
         int LayersLeft(byte[] s, int b) => Blocks[b].Layers.Length - s[b * 2 + 1];
         bool Locked(byte[] s, int b) => Blocks[b].LockMoves > Counter(s);
@@ -164,7 +163,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
         bool CanDrag(byte[] s, int b) =>
             !Blocks[b].IsFixed && !Locked(s, b) && (!Covered(s, b) || Blocks[b].DraggableWhileCovered);
 
-        BlockColor DisplayColor(byte[] s, int b) => Covered(s, b) ? BlockColor.None : ColorOf(s, b);
 
         public bool HasDoorFor(BlockColor color) {
             if (color == BlockColor.None) return false;
@@ -252,12 +250,14 @@ namespace Assets.Script.LevelFolder.Evaluation {
             }
         }
 
-        // What happens when the block arrives at anchor: BoardState.TryFindExit, then Block.TryExit.
-        // Returns null when it doesn't leave, Exit or Peel otherwise.
-        SolverMoveKind? ExitAt(byte[] s, int b, Vector2Int anchor, int[] occ, out Vector2Int dir) {
+        // What happens when the block, with 'peeled' layers peeled so far, tries to leave at anchor:
+        // BoardState.TryFindExit, then Block.TryExit. Returns null when it doesn't leave, Exit or Peel otherwise.
+        // Cover can't change during a drag (counters only move when a drag ends), so s still answers that.
+        SolverMoveKind? ExitAt(byte[] s, int b, Vector2Int anchor, int peeled, int[] occ, out Vector2Int dir) {
             dir = Vector2Int.zero;
-            BlockColor shown = DisplayColor(s, b);
-            if (shown == BlockColor.None) return null; // a covered block matches nothing (and Cover refuses the exit)
+            // A covered block matches nothing (and Cover refuses the exit).
+            BlockColor shown = Covered(s, b) ? BlockColor.None : ColorAfterPeels(b, peeled);
+            if (shown == BlockColor.None) return null;
 
             foreach (var door in doors) {
                 if (door.color == BlockColor.None || door.color != shown) continue;
@@ -266,7 +266,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
                 if (!FitsDoorSpan(b, anchor, door)) continue;
                 if (!LaneClear(b, anchor, d, occ)) continue;
                 dir = d;
-                return LayersLeft(s, b) > 0 ? SolverMoveKind.Peel : SolverMoveKind.Exit;
+                return Blocks[b].Layers.Length - peeled > 0 ? SolverMoveKind.Peel : SolverMoveKind.Exit;
             }
             return null;
         }
@@ -291,74 +291,95 @@ namespace Assets.Script.LevelFolder.Evaluation {
             }
         }
 
+        // One drag, as BlockDragController plays it. The search runs over (cell, layers peeled), because a
+        // peel doesn't end the drag: the block keeps following the finger with its next color.
+        //  - Arriving at a cell lined up with a matching door tries the exit right away (forced): the last
+        //    layer leaves, any other layer peels and the drag goes on from that cell.
+        //  - Pushing into the board edge tries it on purpose, at the start or after a peel (pulling back and
+        //    pushing again is what lets a block peel twice at the same door).
+        // Every place the block can be released becomes one move; leaving through a door is one move too.
         void BlockMoves(byte[] s, int b, int[] occ, List<SolverMove> into, bool withPaths) {
-            int startIndex = AnchorIndex(s, b);
-            Vector2Int start = CellOf(startIndex);
-            var parent = new int[CellCount];
+            int stride = Blocks[b].Layers.Length + 1; // node = cell * stride + layers peeled
+            int startCell = AnchorIndex(s, b);
+            int startNode = startCell * stride + s[b * 2 + 1];
+            var parent = new int[CellCount * stride];
             for (int i = 0; i < parent.Length; i++) parent[i] = -2;
-            parent[startIndex] = -1;
+            parent[startNode] = -1;
 
-            // Already lined up with its door (another block just cleared the lane): push it out without moving.
             bool exitAdded = false;
-            var atStart = ExitAt(s, b, start, occ, out Vector2Int startDir);
-            if (atStart.HasValue) {
-                into.Add(MakeMove(s, b, atStart.Value, startIndex, startIndex, startDir, parent, withPaths));
-                exitAdded = atStart.Value == SolverMoveKind.Exit;
+            var queue = new Queue<int>();
+
+            // A place the block can be released at (and keep dragging from).
+            void Settle(int node) {
+                bool peeledAny = node % stride != startNode % stride;
+                into.Add(MakeMove(s, b, peeledAny ? SolverMoveKind.Peel : SolverMoveKind.Relocate,
+                                  startCell, node, stride, Vector2Int.zero, parent, withPaths));
+                queue.Enqueue(node);
             }
 
-            var queue = new Queue<Vector2Int>();
-            queue.Enqueue(start);
+            // The exit attempt at node: leave, or peel and stay at the same cell.
+            void TryLeave(int node, Vector2Int cell, int peeled) {
+                var exit = ExitAt(s, b, cell, peeled, occ, out Vector2Int dir);
+                if (exit == SolverMoveKind.Exit) {
+                    // Every way out ends in the same state; BFS order makes the first one the shortest drag.
+                    if (!exitAdded) into.Add(MakeMove(s, b, SolverMoveKind.Exit, startCell, node, stride, dir, parent, withPaths));
+                    exitAdded = true;
+                } else if (exit == SolverMoveKind.Peel) {
+                    int peeledNode = node + 1;
+                    if (parent[peeledNode] != -2) return;
+                    parent[peeledNode] = node;
+                    Settle(peeledNode);
+                }
+            }
+
+            queue.Enqueue(startNode);
             while (queue.Count > 0) {
-                Vector2Int cur = queue.Dequeue();
+                int node = queue.Dequeue();
+                int peeled = node % stride;
+                Vector2Int cur = CellOf(node / stride);
+
+                // Pushing into the edge is optional, so it's tried from every place the block can rest.
+                TryLeave(node, cur, peeled);
+
                 foreach (var step in Steps) {
                     Vector2Int next = cur + step;
                     if (!InBounds(next)) continue;
-                    int ni = IndexOf(next);
-                    if (parent[ni] != -2 || !CanPlace(b, next, occ)) continue;
-                    parent[ni] = IndexOf(cur);
+                    int nextNode = IndexOf(next) * stride + peeled;
+                    if (parent[nextNode] != -2 || !CanPlace(b, next, occ)) continue;
+                    parent[nextNode] = node;
 
-                    var exit = ExitAt(s, b, next, occ, out Vector2Int dir);
-                    if (exit == SolverMoveKind.Exit) {
-                        // Every way out ends in the same state; BFS order makes the first one the shortest drag.
-                        if (!exitAdded) into.Add(MakeMove(s, b, SolverMoveKind.Exit, startIndex, ni, dir, parent, withPaths));
-                        exitAdded = true;
-                        continue; // the block is gone: the drag can't go past here
-                    }
-                    if (exit == SolverMoveKind.Peel) {
-                        into.Add(MakeMove(s, b, SolverMoveKind.Peel, startIndex, ni, dir, parent, withPaths));
-                        continue; // simplification: a peel ends the drag
-                    }
-                    into.Add(MakeMove(s, b, SolverMoveKind.Relocate, startIndex, ni, Vector2Int.zero, parent, withPaths));
-                    queue.Enqueue(next);
+                    // Arriving lined up with a matching door: the exit attempt is forced, so the block
+                    // can't stop or slide on from here with this color.
+                    if (ExitAt(s, b, next, peeled, occ, out _).HasValue) TryLeave(nextNode, next, peeled);
+                    else Settle(nextNode);
                 }
             }
         }
 
-        SolverMove MakeMove(byte[] s, int b, SolverMoveKind kind, int from, int to, Vector2Int dir,
+        // node = cell * stride + layers peeled: where the drag ends (for Exit, the cell it left from).
+        SolverMove MakeMove(byte[] s, int b, SolverMoveKind kind, int from, int node, int stride, Vector2Int dir,
                             int[] parent, bool withPaths) {
+            int to = node / stride;
             var result = (byte[])s.Clone();
-            bool countsAsMove = true;
-            switch (kind) {
-                case SolverMoveKind.Relocate:
-                    result[b * 2] = (byte)to;
-                    break;
-                case SolverMoveKind.Exit:
-                    result[b * 2] = Gone;
-                    break;
-                case SolverMoveKind.Peel:
-                    result[b * 2] = (byte)to;
-                    result[b * 2 + 1]++;
-                    // Peeling in place by pushing at the edge doesn't raise MoveCompleted (the anchor didn't change).
-                    countsAsMove = to != from;
-                    break;
+            if (kind == SolverMoveKind.Exit) {
+                result[b * 2] = Gone; // layers peeled stays as it was, so every way out is the same state
+            } else {
+                result[b * 2] = (byte)to;
+                result[b * 2 + 1] = (byte)(node % stride);
             }
+            // Like BlockDragController: leaving always ends the drag as a move; otherwise the drag counts only
+            // if the block ends on another cell (a peel in place, or a drag back to the start, doesn't).
+            bool countsAsMove = kind == SolverMoveKind.Exit || to != from;
             int counter = result[stateSize - 1];
             if (countsAsMove && counter < maxCounter) result[stateSize - 1] = (byte)(counter + 1);
 
             var move = new SolverMove { Block = b, Kind = kind, FromAnchor = from, ToAnchor = to, ExitDirection = dir, Result = result };
             if (withPaths) {
                 move.Path = new List<Vector2Int>();
-                for (int i = to; i >= 0; i = parent[i]) move.Path.Add(CellOf(i));
+                for (int n = node; n >= 0; n = parent[n]) {
+                    Vector2Int cell = CellOf(n / stride);
+                    if (move.Path.Count == 0 || move.Path[move.Path.Count - 1] != cell) move.Path.Add(cell);
+                }
                 move.Path.Reverse();
             }
             return move;
