@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Assets.Script.Features;
+using Assets.Script.LevelFolder;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
@@ -48,21 +49,22 @@ namespace Assets.Script.LevelFolder {
         public int start;
         [Min(1)] public int length = 1;
         public BlockColor color = BlockColor.Red;
-    }
+        [Tooltip("Blocks that must leave the board (through any door) before this door opens. 0 = open from the start.")]
+        [Min(0)] public int exitsToUnlock;
+        [Tooltip("Key id that opens this door: the block with a Key feature of the same id must leave the board, " +
+                 "and its key flies here. One key opens one door. 0 = no key needed. " +
+                 "Works together with exitsToUnlock: both must be met.")]
+        [Min(0)] public int keyId;
 
-    public static class BlockColorPalette {
-        public static Color ToColor(BlockColor color) {
-            switch (color) {
-                case BlockColor.Red: return new Color(0.90f, 0.25f, 0.25f);
-                case BlockColor.Blue: return new Color(0.25f, 0.45f, 0.95f);
-                case BlockColor.Green: return new Color(0.30f, 0.80f, 0.35f);
-                case BlockColor.Yellow: return new Color(0.98f, 0.85f, 0.20f);
-                case BlockColor.Purple: return new Color(0.60f, 0.35f, 0.85f);
-                case BlockColor.Orange: return new Color(1.00f, 0.55f, 0.15f);
-                case BlockColor.Cyan: return new Color(0.20f, 0.85f, 0.90f);
-                case BlockColor.Pink: return new Color(0.98f, 0.50f, 0.75f);
-                default: return Color.gray;
-            }
+        public bool NeedsKey => keyId > 0;
+        public bool StartsLocked => exitsToUnlock > 0 || NeedsKey;
+
+        // events == null means nothing has happened yet: no exits, no keys.
+        public bool IsOpen(LevelEvents events) {
+            int exits = events != null ? events.ExitCount : 0;
+            if ( exits < exitsToUnlock ) return false;
+            return !NeedsKey || (events != null && events.HasKeyFor(this));
         }
     }
 }
+

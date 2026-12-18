@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Assets.Script.Helper;
 using Assets.Script.LevelFolder;
 using UnityEngine;
 
@@ -61,19 +62,53 @@ namespace Assets.Script.Features {
             return true;
         }
 
-        // One thin slab per remaining layer on top of the anchor cell, next color lowest.
+        // Size of the lowest slab (fraction of a cell) and how much each slab above it shrinks.
+        const float BaseSize = 0.55f;
+        const float ShrinkStep = 0.15f;
+        const float MinSize = 0.12f;
+        const float SlabHeight = 0.08f;
+
+        // A stepped pyramid on top of the block, centered on its shape: the next color is the lowest and
+        // widest slab, each later color sits on it a bit smaller. Seen from above that reads as rings —
+        // the block's current color outside, then the next color, and so on inward — so nothing is hidden.
         void RebuildMarkers() {
             foreach ( var marker in markers ) Destroy(marker);
             markers.Clear();
+            if ( layers.Count == 0 ) return;
+
+            Vector3 center = ShapeCenter();
+            float top = Block.CellTop;
+            bool customArt = Context.Visuals != null && Context.Visuals.Get(VisualKey) != null;
 
             int i = 0;
             foreach ( var color in layers ) {
-                GameObject marker = SpawnVisual(VisualKey, PrimitiveType.Cube, new Vector3(0.6f, 0.08f, 0.6f),
-                                                new Vector3(0f, 0.66f + i * 0.1f, 0f), Color.white);
+                float size = Mathf.Max(MinSize, BaseSize - i * ShrinkStep);
+                Vector3 position = center + Vector3.up * (top + SlabHeight * (i + 0.5f));
+                GameObject marker = SpawnVisual(VisualKey, PrimitiveType.Cube, new Vector3(size, SlabHeight, size),
+                                                position, Color.white);
+                // Custom art keeps its own scale; only shrink it the same way the placeholder shrinks.
+                if ( customArt ) {
+                    float f = size / BaseSize;
+                    marker.transform.localScale = Vector3.Scale(marker.transform.localScale, new Vector3(f, 1f, f));
+                }
                 RendererTint.Apply(marker, BlockColorPalette.ToColor(color));
                 markers.Add(marker);
                 i++;
             }
+        }
+
+        // Middle of the block's cells, relative to its pivot (the anchor cell).
+        Vector3 ShapeCenter() {
+            Vector2Int anchor = Block.Anchor;
+            Vector3 origin = Context.Builder.CellToWorld(anchor.y, anchor.x);
+            Vector3 sum = Vector3.zero;
+            foreach ( var offset in Block.Shape ) {
+                Vector2Int cell = anchor + offset;
+                sum += Context.Builder.CellToWorld(cell.y, cell.x) - origin;
+            }
+            Vector3 center = sum / Mathf.Max(1, Block.Shape.Count);
+            center.y = 0f;
+            return center;
         }
     }
 }
