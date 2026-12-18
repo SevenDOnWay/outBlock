@@ -50,6 +50,9 @@ namespace Assets.Script.Features {
                 DestroyImmediate(visual.GetComponent<Collider>());
                 visual.transform.SetParent(transform, false);
                 visual.transform.localScale = fallbackScale;
+                // Without this the primitive keeps the built-in Default-Material, which is magenta in URP builds.
+                if ( Context.PlaceholderMaterial != null )
+                    visual.GetComponent<Renderer>().sharedMaterial = Context.PlaceholderMaterial;
                 RendererTint.Apply(visual, fallbackTint);
             }
             visual.transform.localPosition = localPosition;

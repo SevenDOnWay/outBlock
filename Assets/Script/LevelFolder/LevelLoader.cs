@@ -15,6 +15,9 @@ namespace Assets.Script.LevelFolder {
         [SerializeField] GameObject blockCellPrefab;
         [SerializeField] GameObject doorPrefab;
         [SerializeField] FeatureVisualsSO featureVisuals;
+        [Tooltip("URP material for placeholder cubes (pieces and feature icons with no prefab). " +
+                 "Without it they show magenta in builds.")]
+        [SerializeField] Material placeholderMaterial;
 
         [Header("Screen fit")]
         [Tooltip("Sizes the board to the safe area. Uncheck to keep the Grid's own scale and position.")]
@@ -31,7 +34,7 @@ namespace Assets.Script.LevelFolder {
         public void Load( LevelSO levelToLoad ) {
             Clear();
             Builder = new LevelBuilder(levelToLoad, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals,
-                                      fitToScreen ? boardFit : null);
+                                      fitToScreen ? boardFit : null, placeholderMaterial);
             Builder.BuildLevel();
 
             Debug.Log($"LevelLoader: loaded level {levelToLoad.name} (#{levelToLoad.levelNumber})");
