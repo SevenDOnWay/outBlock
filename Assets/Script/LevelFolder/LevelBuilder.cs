@@ -210,6 +210,7 @@ namespace Assets.Script.LevelFolder {
                     foreach ( var stray in piece.GetComponentsInChildren<Block>(true) ) Object.DestroyImmediate(stray);
                     // The raycast hits the cells' colliders, so they need the Block layer, not just the root.
                     if ( BlockLayer >= 0 ) SetLayerRecursive(piece, BlockLayer);
+                    FitCellToBlock(piece, cell, cells);
                     pieces.Add(piece);
                 }
 
@@ -262,6 +263,32 @@ namespace Assets.Script.LevelFolder {
                 script.Initialize(door, context.Events, pieces);
                 Doors.Add(script);
             }
+        }
+
+        // Gap between two different blocks, in cells. Each side of the seam gives up half of it.
+        const float BlockGap = 0.08f;
+
+        // Sizes one cell piece so a block reads as one shape: a side shared with a cell of the same block
+        // reaches the cell edge (no seam inside the block), any other side pulls back by half of BlockGap
+        // (a visible gap to the next block, even one of the same color). Height is left as it was.
+        // Assumes a unit-sized mesh (like the Cube primitive) under a root that is one cell wide.
+        void FitCellToBlock( GameObject piece, Vector2Int cell, List<Vector2Int> blockCells ) {
+            float inset = BlockGap * 0.5f;
+            bool Has( int dx, int dy ) => blockCells.Contains(new Vector2Int(cell.x + dx, cell.y + dy));
+
+            // Cell edges in cells from the cell center: x = toward higher cols, y = toward higher rows.
+            float left = Has(-1, 0) ? -0.5f : -0.5f + inset;
+            float right = Has(1, 0) ? 0.5f : 0.5f - inset;
+            float top = Has(0, -1) ? -0.5f : -0.5f + inset;
+            float bottom = Has(0, 1) ? 0.5f : 0.5f - inset;
+
+            // Board directions of one cell step, so this works with or without a Grid.
+            Vector3 colStep = CellToWorld(cell.y, cell.x + 1) - CellToWorld(cell.y, cell.x);
+            Vector3 rowStep = CellToWorld(cell.y + 1, cell.x) - CellToWorld(cell.y, cell.x);
+            piece.transform.position += colStep * ((left + right) * 0.5f) + rowStep * ((top + bottom) * 0.5f);
+
+            Vector3 scale = piece.transform.localScale;
+            piece.transform.localScale = new Vector3(right - left, scale.y, bottom - top);
         }
 
         TileTypeId GetTile( int row, int col ) {

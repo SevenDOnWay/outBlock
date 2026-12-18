@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
 
-    [CreateAssetMenu(fileName = "Level", menuName = "Level")]
+    [CreateAssetMenu(fileName = "Level", menuName = "Level/Level", order = 0)]
     public class LevelSO : ScriptableObject {
         public int levelNumber;
         public int maxRows = 6;
