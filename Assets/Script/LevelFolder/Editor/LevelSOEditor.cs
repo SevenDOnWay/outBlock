@@ -53,6 +53,7 @@ namespace Assets.Script.LevelFolder.Editor {
             serializedObject.Update();
 
             EditorGUILayout.PropertyField(levelNumberProp);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("timeLimit"), new GUIContent("Time Limit (s)"));
 
             int oldRows = maxRowsProp.intValue;
             int oldCols = maxColsProp.intValue;
@@ -78,7 +79,7 @@ namespace Assets.Script.LevelFolder.Editor {
             EditorGUILayout.Space();
             EditorGUILayout.PropertyField(doorsProp, true);
 
-            DrawPropertiesExcluding(serializedObject, "m_Script", "levelNumber", "maxRows", "maxCols",
+            DrawPropertiesExcluding(serializedObject, "m_Script", "levelNumber", "timeLimit", "maxRows", "maxCols",
                                     "tiles", "blockMap", "blocks", "doors");
 
             serializedObject.ApplyModifiedProperties();

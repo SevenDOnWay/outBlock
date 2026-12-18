@@ -11,6 +11,10 @@ namespace Assets.Script.GamePlay {
         [SerializeField] Button continueButton;
         [SerializeField] TMP_Text continueLabel;
         [SerializeField] Button menuButton;
+        [Tooltip("Optional. Reads \"Time's up!\" after a time out, otherwise keeps the text set in the scene.")]
+        [SerializeField] TMP_Text titleLabel;
+
+        string defaultTitle; // the scene's title text, saved before ShowTimeUp first overwrites it
 
         public event Action ContinueClicked;
         public event Action MenuClicked;
@@ -29,6 +33,17 @@ namespace Assets.Script.GamePlay {
         public void Show( bool hasNextLevel ) {
             // Out of levels, the same button starts over from level 1.
             if ( continueLabel != null ) continueLabel.text = hasNextLevel ? "Continue" : "Play Again Level 1";
+            if ( titleLabel != null && defaultTitle != null ) titleLabel.text = defaultTitle;
+            root.SetActive(true);
+        }
+
+        // Time ran out. Continue replays the level.
+        public void ShowTimeUp() {
+            if ( continueLabel != null ) continueLabel.text = "Try Again";
+            if ( titleLabel != null ) {
+                defaultTitle ??= titleLabel.text;
+                titleLabel.text = "Time's up!";
+            }
             root.SetActive(true);
         }
 

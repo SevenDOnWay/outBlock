@@ -9,6 +9,9 @@ namespace Assets.Script.LevelFolder {
         public int maxRows = 6;
         public int maxCols = 6;
 
+        [Tooltip("Seconds the player has to clear the level. 0 = no time limit.")]
+        [Min(0f)] public float timeLimit = 60f;
+
         [Tooltip("Row-major, index = row * maxCols + col. Values are TileTypeId.")]
         public int[] tiles;
 
