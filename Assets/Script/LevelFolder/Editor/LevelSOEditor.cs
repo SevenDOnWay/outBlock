@@ -33,6 +33,9 @@ namespace Assets.Script.LevelFolder.Editor {
 
         int tileBrush = (int)TileTypeId.Floor;
         int blockBrush = 1; // 0 = erase
+        // Positions the solver may visit before giving up. Levels with many loose 1x1 blocks need a lot.
+        const int MaxStates = 2000000;
+
         List<string> validationErrors; // null until Validate is pressed
         Evaluation.LevelDifficultyResult difficulty; // null until Evaluate difficulty is pressed
 
@@ -358,7 +361,7 @@ namespace Assets.Script.LevelFolder.Editor {
                 // The rule checks can't see the board layout: a locked block standing in the way of the blocks it
                 // waits for passes them. Only a search over the real moves can tell, so run it once the rules pass.
                 if (validationErrors.Count == 0) {
-                    difficulty = LevelDifficultyWindow.EvaluateWithProgress(level, new Evaluation.DifficultyWeights(), 200000);
+                    difficulty = LevelDifficultyWindow.EvaluateWithProgress(level, new Evaluation.DifficultyWeights(), MaxStates);
                     if (!difficulty.solvable) {
                         validationErrors.Add(difficulty.complete
                             ? "No solution: the blocks can never all leave the board. The rule checks pass, so the board " +
@@ -382,7 +385,7 @@ namespace Assets.Script.LevelFolder.Editor {
         void DrawDifficulty() {
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("Evaluate difficulty", GUILayout.Height(24))) {
-                difficulty = LevelDifficultyWindow.EvaluateWithProgress((LevelSO)target, new Evaluation.DifficultyWeights(), 200000);
+                difficulty = LevelDifficultyWindow.EvaluateWithProgress((LevelSO)target, new Evaluation.DifficultyWeights(), MaxStates);
             }
             if (GUILayout.Button("All levels…", GUILayout.Height(24), GUILayout.Width(90))) LevelDifficultyWindow.Open();
             EditorGUILayout.EndHorizontal();
