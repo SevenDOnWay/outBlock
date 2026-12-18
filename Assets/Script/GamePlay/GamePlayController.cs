@@ -17,6 +17,8 @@ namespace Assets.Script.GamePlay {
         [SerializeField] LevelLoader loader;
         [SerializeField] BlockDragController dragController;
         [SerializeField] WinPanel winPanel;
+        [Tooltip("Empty = one is added to this GameObject, without a label.")]
+        [SerializeField] LevelTimer timer;
         [SerializeField] AssetLabelReference levelLabel;
 
         [SerializeField] float winPanelDelay = 0.6f;
@@ -25,6 +27,9 @@ namespace Assets.Script.GamePlay {
         AsyncOperationHandle<System.Collections.Generic.IList<LevelSO>> levelsHandle;
         LevelSO[] levels = System.Array.Empty<LevelSO>();
 
+        // Time ran out on the current level: Continue replays it instead of moving on.
+        bool timedOut;
+
         bool HasCurrentLevel => playerData.level >= 1 && playerData.level <= levels.Length;
 
         [Inject]
@@ -32,14 +37,24 @@ namespace Assets.Script.GamePlay {
             this.playerData = playerData;
         }
 
+        void Awake() {
+            // Not ?? : Unity's missing components only compare equal to null with ==.
+            if ( timer == null ) timer = GetComponent<LevelTimer>();
+            if ( timer == null ) timer = gameObject.AddComponent<LevelTimer>();
+        }
+
         void OnEnable() {
             dragController.OnLevelCleared += HandleLevelCleared;
+            loader.OnLevelLoaded += HandleLevelLoaded;
+            timer.TimeUp += HandleTimeUp;
             winPanel.ContinueClicked += HandleContinue;
             winPanel.MenuClicked += HandleMenu;
         }
 
         void OnDisable() {
             dragController.OnLevelCleared -= HandleLevelCleared;
+            loader.OnLevelLoaded -= HandleLevelLoaded;
+            timer.TimeUp -= HandleTimeUp;
             winPanel.ContinueClicked -= HandleContinue;
             winPanel.MenuClicked -= HandleMenu;
         }
@@ -64,6 +79,9 @@ namespace Assets.Script.GamePlay {
         }
 
         void LoadCurrentLevel() {
+            timer.Stop();
+            timedOut = false;
+            dragController.enabled = true;
             if ( !HasCurrentLevel ) {
                 winPanel.Show(hasNextLevel: false);
                 return;
@@ -71,7 +89,22 @@ namespace Assets.Script.GamePlay {
             loader.Load(levels[playerData.level - 1]);
         }
 
+        // The board is built: start the clock.
+        void HandleLevelLoaded( LevelSO level, LevelBuilder builder ) {
+            timer.StartTimer(level.timeLimit);
+        }
+
+        void HandleTimeUp() {
+            timedOut = true;
+            // Stop the player moving blocks once time is up.
+            dragController.enabled = false;
+            // TODO: a real lose flow. For now reuse the win panel with a Try Again button.
+            winPanel.ShowTimeUp();
+        }
+
         void HandleLevelCleared() {
+            if ( timedOut ) return; // a block still sliding out after time ran out doesn't count
+            timer.Stop();
             playerData.CompleteLevel();
             StartCoroutine(ShowWinPanelAfterDelay());
         }
@@ -82,8 +115,8 @@ namespace Assets.Script.GamePlay {
         }
 
         void HandleContinue() {
-            // Every level beaten: start over from level 1.
-            if ( !HasCurrentLevel ) playerData.RestartFromFirstLevel();
+            // Every level beaten: start over from level 1. After a time out this replays the same level.
+            if ( !timedOut && !HasCurrentLevel ) playerData.RestartFromFirstLevel();
             winPanel.Hide();
             LoadCurrentLevel();
         }
