@@ -3,7 +3,6 @@ using VContainer.Unity;
 
 namespace Assets.Script {
 
-    // Saved player progress. One instance for the whole game, registered in RootLifeTimeScope.
     public class PlayerData : IInitializable {
 
         const string LevelKey = "level";
@@ -22,6 +21,12 @@ namespace Assets.Script {
         // The current level was beaten: move on to the next one and save right away.
         public void CompleteLevel() {
             level++;
+            SaveData();
+        }
+
+        // Every level was beaten: start over from level 1 and save right away.
+        public void RestartFromFirstLevel() {
+            level = 1;
             SaveData();
         }
 

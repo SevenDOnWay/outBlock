@@ -8,6 +8,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/GamePlay.unity
     guid: 99c9720ab356a0642a771bea13969a05
+  - enabled: 1
+    path: Assets/Scenes/MainMenu.unity
+    guid: 8ac1498d05962f040ac96fc82adb6cc5
   m_configObjects:
     com.unity.addressableassets: {fileID: 11400000, guid: 3ab5f30e11c5c2b439a2a5814d83349d, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

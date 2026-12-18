@@ -2,12 +2,7 @@ using System;
 using System.Collections.Generic;
 
 namespace Assets.Script.LevelFolder {
-
-    // Things that happen while a level is played. One instance per loaded level.
-    // Features subscribe here instead of being called by gameplay code, so gameplay never names a feature.
     public class LevelEvents {
-
-        // Moves made so far: a drag that ended with the block on a different cell.
         public int MoveCount { get; private set; }
 
         // Blocks that have left the board through a door so far. Locked doors open on this.

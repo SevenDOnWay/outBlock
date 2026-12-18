@@ -9,29 +9,22 @@ using VContainer;
 
 namespace Assets.Script.GamePlay {
 
-    // Runs the GamePlay scene: loads the level PlayerData says the player is on,
-    // and when it's cleared saves the progress and shows the win panel.
-    // Runs before LevelLoader so the loader doesn't build its own inspector level first.
-    [DefaultExecutionOrder(-100)]
     public class GamePlayController : MonoBehaviour {
+        [Header("Dependencies")]
+        PlayerData playerData;
+
 
         [SerializeField] LevelLoader loader;
         [SerializeField] BlockDragController dragController;
         [SerializeField] WinPanel winPanel;
+        [SerializeField] AssetLabelReference levelLabel;
 
-        [Tooltip("Addressables label on the level assets. Levels are played in levelNumber order.")]
-        [SerializeField] AssetLabelReference levelLabel = new AssetLabelReference { labelString = "Level" };
-
-        [Tooltip("Seconds to wait after the last block leaves before the win panel pops up.")]
         [SerializeField] float winPanelDelay = 0.6f;
-        [Tooltip("Scene the Menu button opens. It must be in File > Build Profiles' scene list.")]
         [SerializeField] string menuSceneName = "MainMenu";
 
-        [Inject] PlayerData playerData;
         AsyncOperationHandle<System.Collections.Generic.IList<LevelSO>> levelsHandle;
         LevelSO[] levels = System.Array.Empty<LevelSO>();
 
-        // PlayerData.level is 1-based: level N is levels[N - 1].
         bool HasCurrentLevel => playerData.level >= 1 && playerData.level <= levels.Length;
 
         [Inject]
@@ -58,7 +51,7 @@ namespace Assets.Script.GamePlay {
             levelsHandle = Addressables.LoadAssetsAsync<LevelSO>(levelLabel, null);
             yield return levelsHandle;
 
-            if (levelsHandle.Status != AsyncOperationStatus.Succeeded) {
+            if ( levelsHandle.Status != AsyncOperationStatus.Succeeded ) {
                 Debug.LogError($"GamePlayController: couldn't load levels with label '{levelLabel.labelString}'.", this);
                 yield break;
             }
@@ -67,12 +60,11 @@ namespace Assets.Script.GamePlay {
         }
 
         void OnDestroy() {
-            if (levelsHandle.IsValid()) Addressables.Release(levelsHandle);
+            if ( levelsHandle.IsValid() ) Addressables.Release(levelsHandle);
         }
 
         void LoadCurrentLevel() {
-            if (!HasCurrentLevel) {
-                // Every level is already beaten (e.g. reopening the game after the last one).
+            if ( !HasCurrentLevel ) {
                 winPanel.Show(hasNextLevel: false);
                 return;
             }
@@ -80,21 +72,20 @@ namespace Assets.Script.GamePlay {
         }
 
         void HandleLevelCleared() {
-            // Save before the popup, so quitting on the win screen keeps the progress.
             playerData.CompleteLevel();
             StartCoroutine(ShowWinPanelAfterDelay());
         }
 
         IEnumerator ShowWinPanelAfterDelay() {
-            // Let the last block finish sliding out through its door.
             yield return new WaitForSeconds(winPanelDelay);
             winPanel.Show(hasNextLevel: HasCurrentLevel);
         }
 
         void HandleContinue() {
-            if (!HasCurrentLevel) return;
+            // Every level beaten: start over from level 1.
+            if ( !HasCurrentLevel ) playerData.RestartFromFirstLevel();
             winPanel.Hide();
-            LoadCurrentLevel(); // PlayerData.level already points at the next level
+            LoadCurrentLevel();
         }
 
         void HandleMenu() {

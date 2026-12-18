@@ -9,7 +9,6 @@ namespace Assets.Script.LevelFolder {
     public class LevelLoader : MonoBehaviour {
 
         [SerializeField] LevelSO level;
-        [Tooltip("Board grid. Set its Cell Swizzle to XZY so the board lies flat on XZ.")]
         [SerializeField] Grid grid;
 
         [Header("Prefabs (optional)")]
@@ -17,8 +16,12 @@ namespace Assets.Script.LevelFolder {
         [SerializeField] GameObject wallPrefab;
         [SerializeField] GameObject blockCellPrefab;
         [SerializeField] GameObject doorPrefab;
-        [Tooltip("Art for block features (lock icon, stack layers…). Optional: placeholders are used without it.")]
         [SerializeField] FeatureVisualsSO featureVisuals;
+
+        [Header("Screen fit")]
+        [Tooltip("Sizes the board to the safe area. Uncheck to keep the Grid's own scale and position.")]
+        [SerializeField] bool fitToScreen = true;
+        [SerializeField] BoardFitSettings boardFit = new BoardFitSettings();
 
         public LevelSO Level => level;
         public LevelBuilder Builder { get; private set; }
@@ -35,7 +38,8 @@ namespace Assets.Script.LevelFolder {
         public void Load(LevelSO levelToLoad) {
             Clear();
             level = levelToLoad;
-            Builder = new LevelBuilder(level, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals);
+            Builder = new LevelBuilder(level, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals,
+                                      fitToScreen ? boardFit : null);
             Builder.BuildLevel();
             OnLevelLoaded?.Invoke(level, Builder);
         }

@@ -23,6 +23,10 @@ namespace Assets.Script.Features {
         // True shows the block grey instead of its color (and doors should treat it as having no color).
         public virtual bool HidesColor => false;
 
+        // Called after the block's look is refreshed, e.g. when a cover hides or reveals it.
+        // Override to hide visuals that would give the hidden color away.
+        public virtual void OnLookChanged() { }
+
         // False keeps the block from leaving through a door right now.
         public virtual bool AllowsExit => true;
 

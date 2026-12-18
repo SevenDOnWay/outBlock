@@ -5,7 +5,6 @@ namespace Assets.Script.LevelFolder {
 
     [CreateAssetMenu(fileName = "Level", menuName = "Level")]
     public class LevelSO : ScriptableObject {
-
         public int levelNumber;
         public int maxRows = 6;
         public int maxCols = 6;

@@ -995,7 +995,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f506891d66525504b9ad3ac2b5fb6e81, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Assets.Script.GamePlay.GamePlayController
-  loader: {fileID: 784675006}
+  loader: {fileID: 2124112083}
   dragController: {fileID: 1666037391}
   winPanel: {fileID: 364087416}
   levelLabel:
@@ -1027,7 +1027,6 @@ GameObject:
   m_Component:
   - component: {fileID: 784675005}
   - component: {fileID: 784675004}
-  - component: {fileID: 784675006}
   m_Layer: 0
   m_Name: Grid
   m_TagString: Untagged
@@ -1062,25 +1061,6 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!114 &784675006
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 784675003}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 0fa6f01f594a30c499caa22c46f47d0a, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Assets.Script.LevelFolder.LevelLoader
-  level: {fileID: 11400000, guid: e7108b787e1f28547ac9368dfb309409, type: 2}
-  grid: {fileID: 784675004}
-  floorPrefab: {fileID: 339115931}
-  wallPrefab: {fileID: 0}
-  blockCellPrefab: {fileID: 1512186985}
-  doorPrefab: {fileID: 0}
-  featureVisuals: {fileID: 0}
 --- !u!1 &832575517
 GameObject:
   m_ObjectHideFlags: 0
@@ -1673,7 +1653,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Assets.Script.BlockDragController
   input: {fileID: 1666037389}
-  loader: {fileID: 784675006}
+  loader: {fileID: 2124112083}
   followSharpness: 25
   liftHeight: 0.15
   exitDuration: 0.35
@@ -1726,6 +1706,64 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &2124112082
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 2124112084}
+  - component: {fileID: 2124112083}
+  m_Layer: 0
+  m_Name: Level Loader
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &2124112083
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2124112082}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0fa6f01f594a30c499caa22c46f47d0a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Assets.Script.LevelFolder.LevelLoader
+  level: {fileID: 11400000, guid: e7108b787e1f28547ac9368dfb309409, type: 2}
+  grid: {fileID: 784675004}
+  floorPrefab: {fileID: 339115931}
+  wallPrefab: {fileID: 0}
+  blockCellPrefab: {fileID: 1512186985}
+  doorPrefab: {fileID: 0}
+  featureVisuals: {fileID: 0}
+  fitToScreen: 1
+  boardFit:
+    camera: {fileID: 330585545}
+    paddingSide: 0.05
+    paddingTop: 0.12
+    paddingBottom: 0.08
+    maxCellSize: 1.5
+--- !u!4 &2124112084
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2124112082}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 2.63656, y: 0.9114, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
@@ -1742,3 +1780,4 @@ SceneRoots:
   - {fileID: 783954915}
   - {fileID: 1512186990}
   - {fileID: 339115935}
+  - {fileID: 2124112084}

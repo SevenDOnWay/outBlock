@@ -55,6 +55,13 @@ namespace Assets.Script.Features {
             RebuildMarkers();
         }
 
+        // The layer slabs show the colors underneath, so they hide while the block is covered.
+        public override void OnLookChanged() {
+            foreach ( var marker in markers ) {
+                if ( marker != null ) marker.SetActive(!Block.IsColorHidden);
+            }
+        }
+
         public override bool ConsumeExit() {
             if ( layers.Count == 0 ) return false;
             Block.SetColor(layers.Dequeue());

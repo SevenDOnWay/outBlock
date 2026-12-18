@@ -5,9 +5,17 @@ using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
 
-    // Spawns a LevelSO onto the board. Row 0 is the top row, col 0 the left column.
-    // The board lies on the XZ plane: with a UnityEngine.Grid, set its Cell Swizzle to XZY.
-    // Without a Grid, cells are 1 unit apart starting at the parent's position.
+    [System.Serializable]
+    public class BoardFitSettings {
+        [Tooltip("Camera that frames the board. Empty = Camera.main.")]
+        public Camera camera;
+        [Range(0f, 0.4f)] public float paddingSide = 0.05f;
+        [Range(0f, 0.4f)] public float paddingTop = 0.12f;
+        [Range(0f, 0.4f)] public float paddingBottom = 0.08f;
+        [Tooltip("Largest cell (block) size in world units, so small boards don't blow up.")]
+        [Min(0.01f)] public float maxCellSize = 1.5f;
+    }
+
     public class LevelBuilder {
 
         readonly LevelSO levelSO;
@@ -17,10 +25,13 @@ namespace Assets.Script.LevelFolder {
         readonly GameObject wallPrefab;
         readonly GameObject blockCellPrefab;
         readonly GameObject doorPrefab;
-        // Layer index (not a mask) of the "Block" layer from Tags & Layers. -1 if the layer doesn't exist.
         static readonly int BlockLayer = LayerMask.NameToLayer("Block");
 
         readonly BuildContext context;
+        readonly BoardFitSettings fit;
+
+        // World size of one cell. Offsets (heights, lifts) are scaled by it.
+        public float CellSize { get; private set; } = 1f;
 
         public readonly List<Block> Blocks = new List<Block>();
         public readonly List<Door> Doors = new List<Door>();
@@ -31,7 +42,8 @@ namespace Assets.Script.LevelFolder {
         public LevelBuilder( LevelSO levelSO, Grid grid, Transform parent = null,
                             GameObject floorPrefab = null, GameObject wallPrefab = null,
                             GameObject blockCellPrefab = null, GameObject doorPrefab = null,
-                            FeatureVisualsSO featureVisuals = null ) {
+                            FeatureVisualsSO featureVisuals = null, BoardFitSettings fit = null ) {
+            this.fit = fit;
             this.levelSO = levelSO;
             this.grid = grid;
             this.parent = parent != null ? parent : grid != null ? grid.transform : null;
@@ -51,6 +63,10 @@ namespace Assets.Script.LevelFolder {
             Blocks.Clear();
             Doors.Clear();
 
+            FitToScreen();
+            Transform root = BoardRoot;
+            CellSize = (grid != null ? grid.cellSize.x : 1f) * (root != null ? root.lossyScale.x : 1f);
+
             BuildTiles();
             BuildBlocks();
             BuildDoors();
@@ -63,7 +79,72 @@ namespace Assets.Script.LevelFolder {
                 return grid.GetCellCenterWorld(new Vector3Int(col, flippedRow, 0));
             }
             Vector3 origin = parent != null ? parent.position : Vector3.zero;
-            return origin + new Vector3(col + 0.5f, 0f, flippedRow + 0.5f);
+            return origin + new Vector3(col + 0.5f, 0f, flippedRow + 0.5f) * CellSize;
+        }
+
+        // The transform that is scaled and moved to fit the screen. Spawned pieces must sit under it.
+        Transform BoardRoot => grid != null ? grid.transform : parent;
+
+        // Scales and centers the board root so the whole board, door ring included, fits inside
+        // the screen's safe area minus padding, with cells no bigger than maxCellSize.
+        // Assumes the camera looks down without yaw (screen right = +X, screen up = +Z) and the root isn't rotated.
+        void FitToScreen() {
+            if ( fit == null ) return;
+            Camera cam = fit.camera != null ? fit.camera : Camera.main;
+            Transform root = BoardRoot;
+            if ( cam == null || root == null ) return;
+
+            Rect safe = Screen.safeArea;
+            float padX = safe.width * fit.paddingSide;
+            Rect area = Rect.MinMaxRect(safe.xMin + padX, safe.yMin + safe.height * fit.paddingBottom,
+                                        safe.xMax - padX, safe.yMax - safe.height * fit.paddingTop);
+            if ( area.width <= 0f || area.height <= 0f ) return;
+
+            // Project the padded rect onto the board plane. Taking the inner edges keeps this
+            // correct for a perspective camera too, where the projection is a trapezoid.
+            var plane = new Plane(Vector3.up, root.position);
+            if ( !ScreenToPlane(cam, plane, new Vector2(area.xMin, area.yMin), out Vector3 bl) ||
+                 !ScreenToPlane(cam, plane, new Vector2(area.xMax, area.yMin), out Vector3 br) ||
+                 !ScreenToPlane(cam, plane, new Vector2(area.xMin, area.yMax), out Vector3 tl) ||
+                 !ScreenToPlane(cam, plane, new Vector2(area.xMax, area.yMax), out Vector3 tr) ) return;
+            float xMin = Mathf.Max(bl.x, tl.x), xMax = Mathf.Min(br.x, tr.x);
+            float zMin = Mathf.Max(bl.z, br.z), zMax = Mathf.Min(tl.z, tr.z);
+
+            // Board bounds in cells: the grid plus one outer cell on each side that has a door.
+            HasDoorOn(out bool top, out bool bottom, out bool left, out bool right);
+            float minX = left ? -1f : 0f, maxX = levelSO.maxCols + (right ? 1f : 0f);
+            float minZ = bottom ? -1f : 0f, maxZ = levelSO.maxRows + (top ? 1f : 0f);
+
+            float size = Mathf.Min((xMax - xMin) / (maxX - minX), (zMax - zMin) / (maxZ - minZ), fit.maxCellSize);
+            if ( size <= 0f ) return;
+
+            float gridCell = grid != null ? grid.cellSize.x : 1f;
+            float parentScale = root.parent != null ? root.parent.lossyScale.x : 1f;
+            root.localScale = Vector3.one * (size / gridCell / parentScale);
+
+            Vector3 boardCenter = new Vector3((minX + maxX) * 0.5f, 0f, (minZ + maxZ) * 0.5f) * size;
+            Vector3 areaCenter = new Vector3((xMin + xMax) * 0.5f, root.position.y, (zMin + zMax) * 0.5f);
+            root.position = areaCenter - boardCenter;
+        }
+
+        static bool ScreenToPlane( Camera cam, Plane plane, Vector2 screen, out Vector3 point ) {
+            Ray ray = cam.ScreenPointToRay(screen);
+            bool hit = plane.Raycast(ray, out float distance);
+            point = hit ? ray.GetPoint(distance) : Vector3.zero;
+            return hit;
+        }
+
+        void HasDoorOn( out bool top, out bool bottom, out bool left, out bool right ) {
+            top = bottom = left = right = false;
+            if ( levelSO.doors == null ) return;
+            foreach ( var door in levelSO.doors ) {
+                switch ( door.side ) {
+                    case BoardSide.Top: top = true; break;
+                    case BoardSide.Bottom: bottom = true; break;
+                    case BoardSide.Left: left = true; break;
+                    default: right = true; break;
+                }
+            }
         }
 
         // Board cell (x = col, y = row) under a world position. May be outside the board.
@@ -75,7 +156,7 @@ namespace Assets.Script.LevelFolder {
                 flippedRow = cell.y;
             }
             else {
-                Vector3 local = world - (parent != null ? parent.position : Vector3.zero);
+                Vector3 local = (world - (parent != null ? parent.position : Vector3.zero)) / CellSize;
                 col = Mathf.FloorToInt(local.x);
                 flippedRow = Mathf.FloorToInt(local.z);
             }
@@ -90,11 +171,11 @@ namespace Assets.Script.LevelFolder {
                             break;
                         case TileTypeId.Floor:
                             Spawn(floorPrefab, PrimitiveType.Cube, new Vector3(1f, 0.1f, 1f),
-                                  CellToWorld(r, c) + Vector3.down * 0.05f, $"Floor_{r}_{c}", parent);
+                                  CellToWorld(r, c) + Vector3.down * (0.05f * CellSize), $"Floor_{r}_{c}", parent);
                             break;
                         case TileTypeId.Wall:
                             Spawn(wallPrefab, PrimitiveType.Cube, Vector3.one,
-                                  CellToWorld(r, c) + Vector3.up * 0.5f, $"Wall_{r}_{c}", parent);
+                                  CellToWorld(r, c) + Vector3.up * (0.5f * CellSize), $"Wall_{r}_{c}", parent);
                             break;
                     }
                 }
@@ -114,13 +195,15 @@ namespace Assets.Script.LevelFolder {
 
                 var root = new GameObject($"Block_{data.id}_{data.color}");
                 root.transform.SetParent(parent, false);
+                // One cell in size, so its cells and feature visuals come out cell-sized.
+                root.transform.localScale = Vector3.one * ToLocalScale(parent);
                 root.transform.position = CellToWorld(anchor.y, anchor.x);
                 if ( BlockLayer >= 0 ) root.layer = BlockLayer;
 
                 var pieces = new List<GameObject>();
                 foreach ( var cell in cells ) {
                     GameObject piece = Spawn(blockCellPrefab, PrimitiveType.Cube, new Vector3(0.9f, 0.6f, 0.9f),
-                                             CellToWorld(cell.y, cell.x) + Vector3.up * 0.3f,
+                                             CellToWorld(cell.y, cell.x) + Vector3.up * (0.3f * CellSize),
                                              $"Cell_{cell.y}_{cell.x}", root.transform);
                     // A cell must not carry its own Block: the input raycast hits the cell's collider and
                     // GetComponentInParent would grab that empty Block instead of the root's real one.
@@ -171,7 +254,7 @@ namespace Assets.Script.LevelFolder {
                                        - CellToWorld(row, col)) * 0.35f;
 
                     pieces.Add(Spawn(doorPrefab, PrimitiveType.Cube, scale,
-                                     CellToWorld(row, col) + toBoard + Vector3.up * 0.15f,
+                                     CellToWorld(row, col) + toBoard + Vector3.up * (0.15f * CellSize),
                                      $"Door_{i}_{door.side}_{index}", root.transform));
                 }
 
@@ -212,12 +295,22 @@ namespace Assets.Script.LevelFolder {
             return result;
         }
 
-        static GameObject Spawn( GameObject prefab, PrimitiveType fallback, Vector3 fallbackScale,
+        // Local scale under 'holder' that makes one unit one cell wide. The fit scales the Grid,
+        // which may not be the object the pieces are spawned under (e.g. a separate Level Loader).
+        float ToLocalScale( Transform holder ) {
+            float holderScale = holder != null ? holder.lossyScale.x : 1f;
+            return holderScale > 0f ? CellSize / holderScale : 1f;
+        }
+
+        GameObject Spawn( GameObject prefab, PrimitiveType fallback, Vector3 fallbackScale,
                                 Vector3 position, string name, Transform parent ) {
             GameObject instance;
             if ( prefab != null ) {
                 // Keep the prefab's own rotation (a Quad floor is rotated 90° on X to lie flat).
-                instance = Object.Instantiate(prefab, position, prefab.transform.rotation, parent);
+                // Its scale counts in cells, so pieces fill their cells however the board is scaled.
+                instance = Object.Instantiate(prefab, parent, false);
+                instance.transform.localScale = prefab.transform.localScale * ToLocalScale(parent);
+                instance.transform.position = position;
                 // Lets you keep a disabled template object in the scene and still get active copies.
                 instance.SetActive(true);
             }
@@ -225,7 +318,7 @@ namespace Assets.Script.LevelFolder {
                 instance = GameObject.CreatePrimitive(fallback);
                 instance.transform.SetParent(parent, false);
                 instance.transform.position = position;
-                instance.transform.localScale = fallbackScale;
+                instance.transform.localScale = fallbackScale * ToLocalScale(parent);
             }
             instance.name = name;
             return instance;
