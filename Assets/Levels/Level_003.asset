@@ -26,7 +26,8 @@ MonoBehaviour:
     features: []
   - id: 3
     color: 6
-    features: []
+    features:
+    - rid: 6617613453095862343
   - id: 4
     color: 4
     features: []
@@ -41,22 +42,36 @@ MonoBehaviour:
     start: 6
     length: 1
     color: 4
+    exitsToUnlock: 0
+    keyId: 0
   - side: 0
     start: 4
     length: 2
     color: 1
+    exitsToUnlock: 0
+    keyId: 0
   - side: 1
     start: 4
     length: 2
     color: 2
+    exitsToUnlock: 0
+    keyId: 0
   - side: 1
     start: 0
     length: 2
     color: 6
+    exitsToUnlock: 0
+    keyId: 0
   - side: 1
     start: 2
     length: 2
     color: 3
+    exitsToUnlock: 0
+    keyId: 0
   references:
     version: 2
-    RefIds: []
+    RefIds:
+    - rid: 6617613453095862343
+      type: {class: LockFeatureData, ns: Assets.Script.Features, asm: Assembly-CSharp}
+      data:
+        exitsToUnlock: 2

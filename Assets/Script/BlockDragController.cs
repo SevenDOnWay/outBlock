@@ -48,9 +48,6 @@ namespace Assets.Script {
             input.OnBlockReleased += HandleReleased;
             input.OnBlockDragCanceled += HandleReleased;
             loader.OnLevelLoaded += HandleLevelLoaded;
-
-            // The level may have been built before this component was enabled.
-            if (loader.Builder != null) HandleLevelLoaded(loader.Level, loader.Builder);
         }
 
         void OnDisable() {

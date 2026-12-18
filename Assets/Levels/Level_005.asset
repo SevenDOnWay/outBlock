@@ -32,24 +32,37 @@ MonoBehaviour:
     features: []
   - id: 5
     color: 8
-    features: []
+    features:
+    - rid: 6617613453095862344
   doors:
   - side: 1
     start: 3
     length: 3
     color: 7
+    exitsToUnlock: 0
+    keyId: 0
   - side: 2
     start: 0
     length: 3
     color: 5
+    exitsToUnlock: 0
+    keyId: 0
   - side: 1
     start: 0
     length: 2
     color: 3
+    exitsToUnlock: 0
+    keyId: 0
   - side: 3
     start: 1
     length: 2
     color: 8
+    exitsToUnlock: 0
+    keyId: 0
   references:
     version: 2
-    RefIds: []
+    RefIds:
+    - rid: 6617613453095862344
+      type: {class: LockFeatureData, ns: Assets.Script.Features, asm: Assembly-CSharp}
+      data:
+        exitsToUnlock: 3
