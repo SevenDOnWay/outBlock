@@ -42,7 +42,8 @@ namespace Assets.Script.LevelFolder {
         public LevelBuilder( LevelSO levelSO, Grid grid, Transform parent = null,
                             GameObject floorPrefab = null, GameObject wallPrefab = null,
                             GameObject blockCellPrefab = null, GameObject doorPrefab = null,
-                            FeatureVisualsSO featureVisuals = null, BoardFitSettings fit = null ) {
+                            FeatureVisualsSO featureVisuals = null, BoardFitSettings fit = null,
+                            Material placeholderMaterial = null ) {
             this.fit = fit;
             this.levelSO = levelSO;
             this.grid = grid;
@@ -51,7 +52,7 @@ namespace Assets.Script.LevelFolder {
             this.wallPrefab = wallPrefab;
             this.blockCellPrefab = blockCellPrefab;
             this.doorPrefab = doorPrefab;
-            context = new BuildContext(levelSO, this, new LevelEvents(), featureVisuals);
+            context = new BuildContext(levelSO, this, new LevelEvents(), featureVisuals, placeholderMaterial);
         }
 
         public void BuildLevel() {
@@ -249,14 +250,18 @@ namespace Assets.Script.LevelFolder {
                     }
 
                     bool horizontal = door.side == BoardSide.Top || door.side == BoardSide.Bottom;
-                    Vector3 scale = horizontal ? new Vector3(1f, 0.3f, 0.3f) : new Vector3(0.3f, 0.3f, 1f);
+                    Vector3 shape = horizontal ? new Vector3(1f, 0.3f, 0.3f) : new Vector3(0.3f, 0.3f, 1f);
                     // Pull the door piece back against the board edge instead of the middle of the outer cell.
                     Vector3 toBoard = (CellToWorld(Mathf.Clamp(row, 0, levelSO.maxRows - 1), Mathf.Clamp(col, 0, levelSO.maxCols - 1))
                                        - CellToWorld(row, col)) * 0.35f;
 
-                    pieces.Add(Spawn(doorPrefab, PrimitiveType.Cube, scale,
-                                     CellToWorld(row, col) + toBoard + Vector3.up * (0.15f * CellSize),
-                                     $"Door_{i}_{door.side}_{index}", root.transform));
+                    GameObject piece = Spawn(doorPrefab, PrimitiveType.Cube, Vector3.one,
+                                             CellToWorld(row, col) + toBoard + Vector3.up * (0.15f * CellSize),
+                                             $"Door_{i}_{door.side}_{index}", root.transform);
+                    // The door's thin bar shape applies to a prefab too (treated as a unit cube, like block cells),
+                    // so a plain 1x1x1 cube prefab comes out the right size on every side.
+                    piece.transform.localScale = Vector3.Scale(piece.transform.localScale, shape);
+                    pieces.Add(piece);
                 }
 
                 Door script = root.AddComponent<Door>();
@@ -346,6 +351,8 @@ namespace Assets.Script.LevelFolder {
                 instance.transform.SetParent(parent, false);
                 instance.transform.position = position;
                 instance.transform.localScale = fallbackScale * ToLocalScale(parent);
+                if ( context.PlaceholderMaterial != null )
+                    instance.GetComponent<Renderer>().sharedMaterial = context.PlaceholderMaterial;
             }
             instance.name = name;
             return instance;

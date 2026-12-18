@@ -1,4 +1,5 @@
 using Assets.Script.Features;
+using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
 
@@ -8,12 +9,17 @@ namespace Assets.Script.LevelFolder {
         public LevelBuilder Builder { get; }
         public LevelEvents Events { get; }
         public FeatureVisualsSO Visuals { get; } // may be null
+        // Material for placeholder primitives. In a build CreatePrimitive gets the built-in
+        // Default-Material, which URP draws magenta. May be null.
+        public Material PlaceholderMaterial { get; }
 
-        public BuildContext( LevelSO level, LevelBuilder builder, LevelEvents events, FeatureVisualsSO visuals ) {
+        public BuildContext( LevelSO level, LevelBuilder builder, LevelEvents events, FeatureVisualsSO visuals,
+                             Material placeholderMaterial = null ) {
             Level = level;
             Builder = builder;
             Events = events;
             Visuals = visuals;
+            PlaceholderMaterial = placeholderMaterial;
         }
     }
 }
