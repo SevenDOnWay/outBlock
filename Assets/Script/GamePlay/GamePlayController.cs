@@ -111,7 +111,7 @@ namespace Assets.Script.GamePlay {
 
         IEnumerator ShowWinPanelAfterDelay() {
             yield return new WaitForSeconds(winPanelDelay);
-            winPanel.Show(hasNextLevel: HasCurrentLevel);
+            winPanel.Show(hasNextLevel: HasCurrentLevel, levelNumber: playerData.level - 1);
         }
 
         void HandleContinue() {
