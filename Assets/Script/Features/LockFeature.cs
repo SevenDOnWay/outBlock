@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Assets.Script.LevelFolder;
 using UnityEngine;
 using UnityEngine.Serialization;
@@ -14,37 +13,11 @@ namespace Assets.Script.Features {
 
         public override string EditorBadge => $"L{exitsToUnlock}";
 
-        public override void Validate( LevelSO level, BlockData block, List<string> errors ) {
-            int others = CountOtherLeavers(level, block);
-            if ( exitsToUnlock > others ) {
-                errors.Add($"Block {block.id}: Lock needs {exitsToUnlock} exits, but only {others} other block(s) " +
-                           "can leave the board. It never unlocks.");
-            }
-        }
+        // Whether the lock can ever open depends on the other blocks' locks and on locked doors, so the level
+        // editor checks it for the whole level at once (LevelSOEditor.ValidateExitOrder), not here.
 
         public override void Apply( Block block, BuildContext context ) =>
             Attach<LockFeature>(block, context).Init(this);
-
-        // Painted blocks, other than this one, whose color has a door: the ones that can exit first.
-        static int CountOtherLeavers( LevelSO level, BlockData self ) {
-            if ( level.blockMap == null ) return 0;
-            var painted = new HashSet<int>();
-            foreach ( int id in level.blockMap ) {
-                if ( id > 0 && id != self.id ) painted.Add(id);
-            }
-            int count = 0;
-            foreach ( var block in level.blocks ) {
-                if ( painted.Contains(block.id) && HasDoor(level, block.color) ) count++;
-            }
-            return count;
-        }
-
-        static bool HasDoor( LevelSO level, BlockColor color ) {
-            foreach ( var door in level.doors ) {
-                if ( door != null && door.color == color ) return true;
-            }
-            return false;
-        }
     }
 
     // Can't be dragged until exitsToUnlock blocks have left the board through a door.

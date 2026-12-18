@@ -7,8 +7,6 @@ namespace Assets.Script.LevelFolder {
     // Drop on a GameObject with (or next to) a Grid to build a level when the scene starts.
     // Leave prefabs empty to get placeholder cubes.
     public class LevelLoader : MonoBehaviour {
-
-        [SerializeField] LevelSO level;
         [SerializeField] Grid grid;
 
         [Header("Prefabs (optional)")]
@@ -23,29 +21,26 @@ namespace Assets.Script.LevelFolder {
         [SerializeField] bool fitToScreen = true;
         [SerializeField] BoardFitSettings boardFit = new BoardFitSettings();
 
-        public LevelSO Level => level;
         public LevelBuilder Builder { get; private set; }
         public LevelEvents Events => Builder?.Events;
 
         // Fired after a level has been built.
         public event Action<LevelSO, LevelBuilder> OnLevelLoaded;
 
-        void Start() {
-            // Skip if something (e.g. GamePlayController) already loaded a level this frame.
-            if (level != null && Builder == null) Load(level);
-        }
 
-        public void Load(LevelSO levelToLoad) {
+        public void Load( LevelSO levelToLoad ) {
             Clear();
-            level = levelToLoad;
-            Builder = new LevelBuilder(level, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals,
+            Builder = new LevelBuilder(levelToLoad, grid, transform, floorPrefab, wallPrefab, blockCellPrefab, doorPrefab, featureVisuals,
                                       fitToScreen ? boardFit : null);
             Builder.BuildLevel();
-            OnLevelLoaded?.Invoke(level, Builder);
+
+            Debug.Log($"LevelLoader: loaded level {levelToLoad.name} (#{levelToLoad.levelNumber})");
+
+            OnLevelLoaded?.Invoke(levelToLoad, Builder);
         }
 
         public void Clear() {
-            for (int i = transform.childCount - 1; i >= 0; i--) {
+            for ( int i = transform.childCount - 1; i >= 0; i-- ) {
                 Destroy(transform.GetChild(i).gameObject);
             }
             Builder = null;
