@@ -465,14 +465,8 @@ namespace Assets.Script.LevelFolder.Editor {
             var doorColors = new HashSet<BlockColor>(level.doors.Where(d => d != null && d.color != BlockColor.None)
                                                                 .Select(d => d.color));
             // Blocks that have to leave: painted, with a door of their real color.
-            var leaversByColor = new Dictionary<BlockColor, int>();
-            foreach (int id in paintedIds) {
-                BlockData block = FindBlock(level, id);
-                if (block == null || !doorColors.Contains(block.color)) continue;
-                leaversByColor.TryGetValue(block.color, out int n);
-                leaversByColor[block.color] = n + 1;
-            }
-            int leavers = leaversByColor.Values.Sum();
+            int leavers = paintedIds.Select(id => FindBlock(level, id))
+                                    .Count(block => block != null && doorColors.Contains(block.color));
 
             for (int i = 0; i < level.doors.Count; i++) {
                 var door = level.doors[i];
@@ -483,18 +477,73 @@ namespace Assets.Script.LevelFolder.Editor {
                 }
             }
 
-            // If every door of a color is locked, blocks of that color can't leave until other colors have.
-            foreach (var pair in leaversByColor) {
-                var doors = level.doors.Where(d => d != null && d.color == pair.Key).ToList();
-                int earliest = doors.Min(d => d.exitsToUnlock);
-                int others = leavers - pair.Value;
-                if (earliest > others) {
-                    errors.Add($"Every {pair.Key} door is locked: the earliest opens after {earliest} exits, " +
-                               $"but only {others} non-{pair.Key} block(s) can leave first. Unsolvable.");
+            ValidateExitOrder(level, paintedIds, errors);
+            ValidateKeyDoors(level, paintedIds, errors);
+        }
+
+        // Plays out the order in which blocks can leave, ignoring the board layout (the evaluator handles that).
+        // A block leaves once its Lock has seen enough other exits and every color it shows (its own, then each
+        // Stack layer) has an open door. A door opens after its exitsToUnlock exits and, if it needs a key, once
+        // the key's block has left. Exits and keys only ever add up, so letting every ready block go, round after
+        // round, finds the most exits possible. Whatever is still waiting at the end can never leave.
+        static void ValidateExitOrder(LevelSO level, IEnumerable<int> paintedIds, List<string> errors) {
+            var doors = level.doors.Where(d => d != null && d.color != BlockColor.None).ToList();
+
+            // Blocks that have to leave: painted, with a door for every color they show.
+            var waiting = new List<BlockData>();
+            foreach (int id in paintedIds) {
+                BlockData block = FindBlock(level, id);
+                if (block != null && ColorsShown(block).All(c => doors.Any(d => d.color == c))) waiting.Add(block);
+            }
+
+            int exits = 0;
+            var keys = new HashSet<int>();
+            bool progress = true;
+            while (progress) {
+                progress = false;
+                for (int i = waiting.Count - 1; i >= 0; i--) {
+                    BlockData block = waiting[i];
+                    if (LockExits(block) > exits) continue;
+                    if (!ColorsShown(block).All(c => doors.Any(d => d.color == c && IsOpen(d, exits, keys)))) continue;
+                    waiting.RemoveAt(i);
+                    exits++;
+                    foreach (var key in block.features.OfType<KeyFeatureData>()) keys.Add(key.keyId);
+                    progress = true;
                 }
             }
 
-            ValidateKeyDoors(level, paintedIds, errors);
+            foreach (var block in waiting.OrderBy(b => b.id)) {
+                var reasons = new List<string>();
+                int lockExits = LockExits(block);
+                if (lockExits > exits) reasons.Add($"its Lock needs {lockExits} other block(s) to leave first");
+                foreach (var color in ColorsShown(block).Distinct()) {
+                    var shut = doors.Where(d => d.color == color).ToList();
+                    if (shut.Any(d => IsOpen(d, exits, keys))) continue;
+                    var why = shut.Select(d => d.NeedsKey && !keys.Contains(d.keyId)
+                                              ? (d.exitsToUnlock > exits ? $"{d.exitsToUnlock} exits and key {d.keyId}" : $"key {d.keyId}")
+                                              : $"{d.exitsToUnlock} exits");
+                    reasons.Add($"every {color} door stays shut (needs {string.Join(" / ", why)})");
+                }
+                errors.Add($"Block {block.id} can never leave: {string.Join(", and ", reasons)}, " +
+                           $"but only {exits} block(s) can ever leave before it. Unsolvable.");
+            }
+        }
+
+        static bool IsOpen(DoorData door, int exits, HashSet<int> keys) =>
+            exits >= door.exitsToUnlock && (!door.NeedsKey || keys.Contains(door.keyId));
+
+        static int LockExits(BlockData block) =>
+            block.features?.OfType<LockFeatureData>().Select(l => l.exitsToUnlock).DefaultIfEmpty(0).Max() ?? 0;
+
+        // The block's own color, then each Stack layer it peels to. It needs an open door for every one.
+        static IEnumerable<BlockColor> ColorsShown(BlockData block) {
+            yield return block.color;
+            if (block.features == null) yield break;
+            foreach (var stack in block.features.OfType<StackFeatureData>()) {
+                foreach (var color in stack.layersBelow) {
+                    if (color != BlockColor.None) yield return color;
+                }
+            }
         }
 
         // Key doors open when the block carrying their key leaves. That block has to exist and be able to leave.

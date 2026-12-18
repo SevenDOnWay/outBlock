@@ -23,7 +23,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
 
     // The gameplay rules on plain data, so the evaluator can try every move without GameObjects:
     // BoardState (placement, doors), BlockDragController (one drag = one move, auto-exit on arrival)
-    // and the block features (Lock, Cover, Stack, Fixed, Key), plus locked doors (DoorData.exitsToUnlock, keyId).
+    // and the block features (Lock, Cover, Stack, Key), plus locked doors (DoorData.exitsToUnlock, keyId).
     // It is a copy: keep it in step with those classes when the rules change.
     //
     // A state is a byte[]: per block [anchor cell index or Gone, layers peeled], then the move counter
@@ -38,7 +38,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
             public Vector2Int[] Shape;        // offsets from the anchor (the shape's first cell in row-major order)
             public int StartAnchor;           // cell index
             public BlockColor[] Layers = new BlockColor[0];
-            public bool IsFixed;
             public int LockExits;             // other blocks that must leave before this one can be dragged
             public int CoverMoves;
             public int KeyId;                 // > 0: leaving sends a key to a door with this keyId
@@ -135,7 +134,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
             foreach (var feature in data.features) {
                 switch (feature) {
                     case null: break;
-                    case FixedFeatureData _: block.IsFixed = true; break;
                     case LockFeatureData f: block.LockExits = f.exitsToUnlock; break;
                     case KeyFeatureData f: block.KeyId = f.keyId; break;
                     case CoverFeatureData f: block.CoverMoves = f.movesToReveal; break;
@@ -193,7 +191,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
         bool Covered(byte[] s, int b) => Blocks[b].CoverMoves > Counter(s);
 
         bool CanDrag(byte[] s, int b) =>
-            !Blocks[b].IsFixed && !Locked(s, b) && !Covered(s, b); // a covered block can't be dragged (CoverFeature)
+            !Locked(s, b) && !Covered(s, b); // a covered block can't be dragged (CoverFeature)
 
 
         public bool HasDoorFor(BlockColor color) {
@@ -476,7 +474,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
                         if (!floor[i]) { blockedForGood = true; break; }
                         int o = occ[i];
                         if (o == -1 || o == b) continue;
-                        if (Blocks[o].IsFixed) { blockedForGood = true; break; }
                         if (o < 64) lane |= 1UL << o;
                     }
                     if (blockedForGood) continue;
@@ -500,7 +497,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
             return best == int.MaxValue ? CellCount : best; // no door reachable even with every block gone
         }
 
-        // Movable blocks overlapping the block at that anchor. possible = false if walls, the edge or a fixed block are in the way.
+        // Movable blocks overlapping the block at that anchor. possible = false if walls or the edge are in the way.
         ulong BlockersAt(int b, Vector2Int anchor, int[] occ, out bool possible) {
             ulong mask = 0;
             possible = true;
@@ -511,7 +508,6 @@ namespace Assets.Script.LevelFolder.Evaluation {
                 if (!floor[i]) { possible = false; return 0; }
                 int o = occ[i];
                 if (o == -1 || o == b) continue;
-                if (Blocks[o].IsFixed) { possible = false; return 0; }
                 if (o < 64) mask |= 1UL << o;
             }
             return mask;
