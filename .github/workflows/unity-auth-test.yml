@@ -1,0 +1,80 @@
+name: Test Unity auth
+
+# Manual only: run it from the Actions tab to check the Unity secrets and
+# activation without deploying anything.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-check:
+    name: Check secret formatting
+    runs-on: ubuntu-latest
+    # The Unity secrets live in this environment; without it they read empty.
+    environment: unity
+    steps:
+      - name: Report secret lengths and stray whitespace
+        shell: bash
+        env:
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          fail=0
+          for name in UNITY_SERIAL UNITY_EMAIL UNITY_PASSWORD; do
+            value="${!name}"
+            if [ -z "$value" ]; then
+              echo "::error::$name is empty or missing"
+              fail=1
+              continue
+            fi
+            echo "$name length: ${#value}"
+            if [[ "$value" =~ ^[[:space:]] || "$value" =~ [[:space:]]$ ]]; then
+              echo "::error::$name starts or ends with whitespace (re-save it without the trailing newline/space)"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  activation-check:
+    name: Activate Unity and build (no deploy)
+    needs: secrets-check
+    runs-on: ubuntu-latest
+    environment: unity
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Cache Library
+        uses: actions/cache@v6
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-WebGL-
+
+      # Same activation path as the real build. Activation errors show up in
+      # this step's log before the project import starts.
+      - name: Build
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: WebGL
+          buildName: outBlock
