@@ -353,7 +353,19 @@ namespace Assets.Script.LevelFolder.Editor {
         void DrawValidation() {
             EditorGUILayout.Space();
             if (GUILayout.Button("Validate", GUILayout.Height(24))) {
-                validationErrors = Validate((LevelSO)target);
+                var level = (LevelSO)target;
+                validationErrors = Validate(level);
+                // The rule checks can't see the board layout: a locked block standing in the way of the blocks it
+                // waits for passes them. Only a search over the real moves can tell, so run it once the rules pass.
+                if (validationErrors.Count == 0) {
+                    difficulty = LevelDifficultyWindow.EvaluateWithProgress(level, new Evaluation.DifficultyWeights(), 200000);
+                    if (!difficulty.solvable) {
+                        validationErrors.Add(difficulty.complete
+                            ? "No solution: the blocks can never all leave the board. The rule checks pass, so the board " +
+                              "layout is the problem, such as a locked block standing in the way of the blocks it waits for."
+                            : $"Couldn't confirm a solution: {difficulty.message}");
+                    }
+                }
             }
 
             if (validationErrors != null) {
