@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Assets.Script.Features;
+using Assets.Script.Helper;
 using UnityEngine;
 
 namespace Assets.Script.LevelFolder {
@@ -33,7 +34,7 @@ namespace Assets.Script.LevelFolder {
         public float CellSize { get; private set; } = 1f;
 
         public readonly List<Block> Blocks = new List<Block>();
-        public readonly List<GameObject> Doors = new List<GameObject>();
+        public readonly List<Door> Doors = new List<Door>();
 
         // Game events of this level. Block features listen here; gameplay code raises them.
         public LevelEvents Events => context.Events;
@@ -226,10 +227,16 @@ namespace Assets.Script.LevelFolder {
             }
         }
 
+        // Spawns each door's pieces under one root and hands them to a Door, which owns the door's look
+        // (including its locked tint). The builder only places things.
         void BuildDoors() {
             for ( int i = 0; i < levelSO.doors.Count; i++ ) {
                 DoorData door = levelSO.doors[i];
-                Color tint = BlockColorPalette.ToColor(door.color);
+
+                var root = new GameObject($"Door_{i}_{door.side}");
+                root.transform.SetParent(parent, false);
+
+                var pieces = new List<GameObject>();
                 for ( int k = 0; k < door.length; k++ ) {
                     int index = door.start + k;
                     int row, col;
@@ -246,12 +253,14 @@ namespace Assets.Script.LevelFolder {
                     Vector3 toBoard = (CellToWorld(Mathf.Clamp(row, 0, levelSO.maxRows - 1), Mathf.Clamp(col, 0, levelSO.maxCols - 1))
                                        - CellToWorld(row, col)) * 0.35f;
 
-                    GameObject piece = Spawn(doorPrefab, PrimitiveType.Cube, scale,
-                                             CellToWorld(row, col) + toBoard + Vector3.up * (0.15f * CellSize),
-                                             $"Door_{i}_{door.side}_{index}", parent);
-                    RendererTint.Apply(piece, tint);
-                    Doors.Add(piece);
+                    pieces.Add(Spawn(doorPrefab, PrimitiveType.Cube, scale,
+                                     CellToWorld(row, col) + toBoard + Vector3.up * (0.15f * CellSize),
+                                     $"Door_{i}_{door.side}_{index}", root.transform));
                 }
+
+                Door script = root.AddComponent<Door>();
+                script.Initialize(door, context.Events, pieces);
+                Doors.Add(script);
             }
         }
 

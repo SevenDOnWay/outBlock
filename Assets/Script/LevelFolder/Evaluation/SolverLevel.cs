@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Assets.Script.Features;
 using UnityEngine;
 
@@ -22,11 +23,11 @@ namespace Assets.Script.LevelFolder.Evaluation {
 
     // The gameplay rules on plain data, so the evaluator can try every move without GameObjects:
     // BoardState (placement, doors), BlockDragController (one drag = one move, auto-exit on arrival)
-    // and the block features (Lock, Cover, Stack, Fixed).
+    // and the block features (Lock, Cover, Stack, Fixed, Key), plus locked doors (DoorData.exitsToUnlock, keyId).
     // It is a copy: keep it in step with those classes when the rules change.
     //
     // A state is a byte[]: per block [anchor cell index or Gone, layers peeled], then the move counter
-    // (clamped, only needed by Lock and Cover).
+    // (clamped, only needed by Cover). Lock and locked doors go by exits, which the Gone blocks already tell.
     public sealed class SolverLevel {
 
         public const byte Gone = 255;
@@ -38,8 +39,15 @@ namespace Assets.Script.LevelFolder.Evaluation {
             public int StartAnchor;           // cell index
             public BlockColor[] Layers = new BlockColor[0];
             public bool IsFixed;
-            public int LockMoves;
+            public int LockExits;             // other blocks that must leave before this one can be dragged
             public int CoverMoves;
+            public int KeyId;                 // > 0: leaving sends a key to a door with this keyId
+        }
+
+        // A door and what keeps it shut.
+        sealed class SolverDoor {
+            public DoorData Data;
+            public int KeyRank; // doors with the same keyId before this one: keys go to the first one still waiting
         }
 
         public readonly int Rows;
@@ -49,6 +57,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
 
         readonly bool[] floor;
         readonly List<DoorData> doors = new List<DoorData>();
+        readonly List<SolverDoor> doorRules = new List<SolverDoor>();
         readonly int maxCounter;
         readonly int stateSize;
 
@@ -74,7 +83,12 @@ namespace Assets.Script.LevelFolder.Evaluation {
             }
 
             if (doors != null) {
-                foreach (var door in doors) if (door != null) this.doors.Add(door);
+                foreach (var door in doors) {
+                    if (door == null) continue;
+                    int rank = door.keyId > 0 ? this.doors.Count(d => d.keyId == door.keyId) : 0;
+                    this.doors.Add(door);
+                    doorRules.Add(new SolverDoor { Data = door, KeyRank = rank });
+                }
             }
 
             // Same grouping as LevelBuilder: cells of each painted id, row-major, first cell is the anchor.
@@ -109,7 +123,7 @@ namespace Assets.Script.LevelFolder.Evaluation {
                 for (int k = 0; k < cells.Count; k++) block.Shape[k] = cells[k] - cells[0];
                 ReadFeatures(data, block);
                 Blocks.Add(block);
-                maxCounter = Mathf.Max(maxCounter, Mathf.Max(block.LockMoves, block.CoverMoves));
+                maxCounter = Mathf.Max(maxCounter, block.CoverMoves);
             }
             if (Blocks.Count > 64) Warnings.Add("More than 64 blocks: the blocker heuristic only tracks the first 64.");
 
@@ -122,7 +136,8 @@ namespace Assets.Script.LevelFolder.Evaluation {
                 switch (feature) {
                     case null: break;
                     case FixedFeatureData _: block.IsFixed = true; break;
-                    case LockFeatureData f: block.LockMoves = f.movesToUnlock; break;
+                    case LockFeatureData f: block.LockExits = f.exitsToUnlock; break;
+                    case KeyFeatureData f: block.KeyId = f.keyId; break;
                     case CoverFeatureData f: block.CoverMoves = f.movesToReveal; break;
                     case StackFeatureData f:
                         var layers = new List<BlockColor>();
@@ -153,7 +168,28 @@ namespace Assets.Script.LevelFolder.Evaluation {
         BlockColor ColorAfterPeels(int b, int peeled) => peeled == 0 ? Blocks[b].BaseColor : Blocks[b].Layers[peeled - 1];
 
         int LayersLeft(byte[] s, int b) => Blocks[b].Layers.Length - s[b * 2 + 1];
-        bool Locked(byte[] s, int b) => Blocks[b].LockMoves > Counter(s);
+        // Blocks that have left the board (LevelEvents.ExitCount). A peel isn't an exit.
+        int Exits(byte[] s) {
+            int n = 0;
+            for (int b = 0; b < Blocks.Count; b++) if (!Present(s, b)) n++;
+            return n;
+        }
+
+        // A locked block only counts others leaving, and it can't leave itself while locked.
+        bool Locked(byte[] s, int b) => Blocks[b].LockExits > Exits(s);
+
+        // Door.IsOpen: enough exits, and its key has arrived. Keys with one id go to that id's doors in list
+        // order (KeyFeature), so the door ranked r is keyed once more than r key blocks of that id are gone.
+        // The key's flight is taken as instant. Nothing here changes during a drag: only leaving ends one.
+        bool DoorOpen(byte[] s, SolverDoor door) {
+            if (Exits(s) < door.Data.exitsToUnlock) return false;
+            if (door.Data.keyId <= 0) return true;
+            int keys = 0;
+            for (int b = 0; b < Blocks.Count; b++) {
+                if (!Present(s, b) && Blocks[b].KeyId == door.Data.keyId) keys++;
+            }
+            return keys > door.KeyRank;
+        }
         bool Covered(byte[] s, int b) => Blocks[b].CoverMoves > Counter(s);
 
         bool CanDrag(byte[] s, int b) =>
@@ -255,8 +291,10 @@ namespace Assets.Script.LevelFolder.Evaluation {
             BlockColor shown = Covered(s, b) ? BlockColor.None : ColorAfterPeels(b, peeled);
             if (shown == BlockColor.None) return null;
 
-            foreach (var door in doors) {
+            foreach (var rule in doorRules) {
+                DoorData door = rule.Data;
                 if (door.color == BlockColor.None || door.color != shown) continue;
+                if (!DoorOpen(s, rule)) continue; // BoardState.IsDoorOpen
                 Vector2Int d = BoardState.SideDirection(door.side);
                 if (!TouchesSide(b, anchor, door.side)) continue;
                 if (!FitsDoorSpan(b, anchor, door)) continue;

@@ -224,14 +224,18 @@ namespace Assets.Script.LevelFolder.Editor {
             spec.searchSeconds = Mathf.Lerp(a.searchSeconds, b.searchSeconds, t);
             GeneratedFeatures fa = a.features, fb = b.features, f = spec.features;
             f.locked = I(fa.locked, fb.locked);
-            f.lockMovesMin = I(fa.lockMovesMin, fb.lockMovesMin);
-            f.lockMovesMax = I(fa.lockMovesMax, fb.lockMovesMax);
+            f.lockExitsMin = I(fa.lockExitsMin, fb.lockExitsMin);
+            f.lockExitsMax = I(fa.lockExitsMax, fb.lockExitsMax);
             f.covered = I(fa.covered, fb.covered);
             f.coverMovesMin = I(fa.coverMovesMin, fb.coverMovesMin);
             f.coverMovesMax = I(fa.coverMovesMax, fb.coverMovesMax);
             f.stacked = I(fa.stacked, fb.stacked);
             f.stackLayersMin = I(fa.stackLayersMin, fb.stackLayersMin);
             f.stackLayersMax = I(fa.stackLayersMax, fb.stackLayersMax);
+            f.lockedDoors = I(fa.lockedDoors, fb.lockedDoors);
+            f.doorExitsMin = I(fa.doorExitsMin, fb.doorExitsMin);
+            f.doorExitsMax = I(fa.doorExitsMax, fb.doorExitsMax);
+            f.keyDoors = I(fa.keyDoors, fb.keyDoors);
             return spec;
         }
 
@@ -284,7 +288,10 @@ namespace Assets.Script.LevelFolder.Editor {
         static string FeatureSummary(GeneratedLevel level) {
             var names = level.blocks.SelectMany(b => b.features).Where(f => f != null)
                                     .GroupBy(f => f.GetType().Name.Replace("FeatureData", ""))
-                                    .Select(g => $"{g.Count()} {g.Key}");
+                                    .Select(g => $"{g.Count()} {g.Key}").ToList();
+            int lockedDoors = level.doors.Count(d => d.exitsToUnlock > 0), keyDoors = level.doors.Count(d => d.keyId > 0);
+            if (lockedDoors > 0) names.Add($"{lockedDoors} locked door(s)");
+            if (keyDoors > 0) names.Add($"{keyDoors} key door(s)");
             string list = string.Join(", ", names);
             return list.Length > 0 ? $" ({list})" : "";
         }

@@ -11,13 +11,13 @@ using UnityEngine;
 
 namespace Assets.Script.LevelFolder.Editor {
 
-    // Feature blocks to put in a generated level. Counts are blocks, each gets one feature.
+    // Feature blocks and locked doors to put in a generated level. Block counts are blocks, each gets one feature.
     [Serializable]
     public class GeneratedFeatures {
-        [Tooltip("Blocks that can't be dragged until this many moves have been made.")]
+        [Tooltip("Blocks that can't be dragged until this many other blocks have left the board.")]
         [Min(0)] public int locked;
-        [Min(1)] public int lockMovesMin = 2;
-        [Min(1)] public int lockMovesMax = 4;
+        [Min(1)] public int lockExitsMin = 1;
+        [Min(1)] public int lockExitsMax = 2;
 
         [Tooltip("Blocks hidden under a cover (grey, can't be dragged or leave) until this many moves have been made.")]
         [Min(0)] public int covered;
@@ -28,6 +28,14 @@ namespace Assets.Script.LevelFolder.Editor {
         [Min(0)] public int stacked;
         [Min(1)] public int stackLayersMin = 1;
         [Min(1)] public int stackLayersMax = 2;
+
+        [Tooltip("Doors that stay shut until this many blocks have left the board.")]
+        [Min(0)] public int lockedDoors;
+        [Min(1)] public int doorExitsMin = 1;
+        [Min(1)] public int doorExitsMax = 2;
+
+        [Tooltip("Doors that need a key: each gets a key block of another color, and opens when that block leaves.")]
+        [Min(0)] public int keyDoors;
 
         public GeneratedFeatures Clone() => (GeneratedFeatures)MemberwiseClone();
     }
@@ -236,7 +244,8 @@ namespace Assets.Script.LevelFolder.Editor {
             for (int attempt = 0; attempt < 8; attempt++) {
                 GeneratedLevel copy = Copy(level);
                 bool changed;
-                switch (rng.Next(10)) {
+                switch (rng.Next(11)) {
+                    case 10: changed = ChangeDoorLock(copy, spec.features, rng); break;
                     case 8: changed = copy.blocks.Count < spec.blocksMax && AddBlock(copy, rng); break;
                     case 9: changed = copy.blocks.Count > spec.blocksMin && RemoveBlock(copy, rng); break;
                     case 0: case 1: changed = MoveBlock(copy, rng, reshape: false); break;
@@ -322,10 +331,59 @@ namespace Assets.Script.LevelFolder.Editor {
             return true;
         }
 
-        // Takes one door away; FitDoors then puts it back somewhere random.
+        // Puts one door somewhere else on the edge; it keeps its lock and key.
         static bool MoveDoor(GeneratedLevel g, System.Random rng) {
             if (g.doors.Count == 0) return false;
-            g.doors.RemoveAt(rng.Next(g.doors.Count));
+            int i = rng.Next(g.doors.Count);
+            DoorData door = g.doors[i];
+            g.doors.RemoveAt(i);
+            return PlaceDoor(g, door.color, door, rng, i);
+        }
+
+        // Moves a door lock (exitsToUnlock) or a key door's key to another door, or re-rolls a lock.
+        static bool ChangeDoorLock(GeneratedLevel g, GeneratedFeatures f, System.Random rng) {
+            var locked = g.doors.Where(d => d.exitsToUnlock > 0).ToList();
+            var keyed = g.doors.Where(d => d.keyId > 0).ToList();
+            switch (rng.Next(3)) {
+                case 0 when locked.Count > 0:
+                    locked[rng.Next(locked.Count)].exitsToUnlock = DoorExits(g, f, rng);
+                    return true;
+                case 1 when locked.Count > 0: {
+                    var open = g.doors.Where(d => d.exitsToUnlock == 0).ToList();
+                    if (open.Count == 0) return false;
+                    DoorData from = locked[rng.Next(locked.Count)], to = open[rng.Next(open.Count)];
+                    (to.exitsToUnlock, from.exitsToUnlock) = (from.exitsToUnlock, 0);
+                    return true;
+                }
+                case 2 when keyed.Count > 0: {
+                    DoorData from = keyed[rng.Next(keyed.Count)];
+                    var open = g.doors.Where(d => d.keyId == 0).ToList();
+                    if (open.Count == 0) return false;
+                    DoorData to = open[rng.Next(open.Count)];
+                    (to.keyId, from.keyId) = (from.keyId, 0);
+                    return true; // FitKeys moves the key off a block of the new door's color
+                }
+                default: return false;
+            }
+        }
+
+        static int DoorExits(GeneratedLevel g, GeneratedFeatures f, System.Random rng) =>
+            Mathf.Clamp(RandomRange(rng, f.doorExitsMin, f.doorExitsMax), 1, Mathf.Max(1, g.blocks.Count - 1));
+
+        // Every key door has exactly one key block, of a color that doesn't use that door (it would be shut
+        // in by its own key), and no key is left without a door. False if a key door has no block to take its key.
+        static bool FitKeys(GeneratedLevel g, System.Random rng) {
+            var keyIds = new HashSet<int>(g.doors.Where(d => d.keyId > 0).Select(d => d.keyId));
+            foreach (var block in g.blocks) block.features.RemoveAll(x => x is KeyFeatureData k && !keyIds.Contains(k.keyId));
+            foreach (var door in g.doors.Where(d => d.keyId > 0)) {
+                bool Fits(BlockData b) => b.color != door.color && !LayersOf(b).Contains(door.color);
+                BlockData holder = g.blocks.FirstOrDefault(b => b.features.OfType<KeyFeatureData>().Any(k => k.keyId == door.keyId));
+                if (holder != null && Fits(holder)) continue;
+                holder?.features.RemoveAll(x => x is KeyFeatureData k && k.keyId == door.keyId);
+                var options = g.blocks.Where(b => Fits(b) && !b.features.OfType<KeyFeatureData>().Any()).ToList();
+                if (options.Count == 0) return false;
+                options[rng.Next(options.Count)].features.Add(new KeyFeatureData { keyId = door.keyId });
+            }
             return true;
         }
 
@@ -345,7 +403,7 @@ namespace Assets.Script.LevelFolder.Editor {
             }
             foreach (var feature in from.features) {
                 switch (feature) {
-                    case LockFeatureData l: l.movesToUnlock = RandomRange(rng, f.lockMovesMin, f.lockMovesMax); break;
+                    case LockFeatureData l: l.exitsToUnlock = LockExits(g.blocks.Count, f, rng); break;
                     case CoverFeatureData c: c.movesToReveal = RandomRange(rng, f.coverMovesMin, f.coverMovesMax); break;
                     case StackFeatureData st: RollLayers(st, from.color, st.layersBelow.Count, Palette(g), rng); break;
                 }
@@ -381,36 +439,46 @@ namespace Assets.Script.LevelFolder.Editor {
             var needed = new HashSet<BlockColor>(g.blocks.SelectMany(b => LayersOf(b).Prepend(b.color)));
             g.doors.RemoveAll(d => !needed.Contains(d.color));
             foreach (var color in needed) {
-                var users = g.blocks.Where(b => b.color == color || LayersOf(b).Contains(color))
-                                    .Select(b => ShapeOf(CellsOf(g, b.id))).ToList();
-                int Width(bool horizontal) => users.Max(sh => horizontal ? sh.Max(o => o.x) + 1 : sh.Max(o => o.y) + 1);
-
                 DoorData door = g.doors.FirstOrDefault(d => d.color == color);
                 if (door != null) {
                     bool horizontal = door.side == BoardSide.Top || door.side == BoardSide.Bottom;
-                    if (door.length >= Width(horizontal)) continue;
-                    g.doors.Remove(door);
+                    if (door.length >= DoorWidth(g, color, horizontal)) continue;
                 }
-                bool placed = false;
-                foreach (var side in ((BoardSide[])Enum.GetValues(typeof(BoardSide))).OrderBy(_ => rng.Next())) {
-                    bool horizontal = side == BoardSide.Top || side == BoardSide.Bottom;
-                    int edge = horizontal ? g.cols : g.rows;
-                    int length = Width(horizontal);
-                    var taken = new bool[edge];
-                    foreach (var d in g.doors.Where(d => d.side == side)) {
-                        for (int k = d.start; k < d.start + d.length && k < edge; k++) taken[k] = true;
-                    }
-                    var starts = Enumerable.Range(0, Mathf.Max(0, edge - length + 1))
-                                           .Where(st => Enumerable.Range(st, length).All(k => !taken[k]))
-                                           .ToList();
-                    if (starts.Count == 0) continue;
-                    g.doors.Add(new DoorData { side = side, start = starts[rng.Next(starts.Count)], length = length, color = color });
-                    placed = true;
-                    break;
-                }
-                if (!placed) return false;
+                int index = door != null ? g.doors.IndexOf(door) : g.doors.Count;
+                if (door != null) g.doors.Remove(door);
+                if (!PlaceDoor(g, color, door, rng, index)) return false;
             }
-            return true;
+            return FitKeys(g, rng);
+        }
+
+        // Widest block (along that edge) that leaves or peels through the color's door.
+        static int DoorWidth(GeneratedLevel g, BlockColor color, bool horizontal) =>
+            g.blocks.Where(b => b.color == color || LayersOf(b).Contains(color))
+                    .Select(b => ShapeOf(CellsOf(g, b.id)))
+                    .Max(sh => horizontal ? sh.Max(o => o.x) + 1 : sh.Max(o => o.y) + 1);
+
+        // Puts the color's door at a random free spot on a random side, at position index in the door list
+        // (keys pick doors in list order). It keeps template's lock and key, if given.
+        static bool PlaceDoor(GeneratedLevel g, BlockColor color, DoorData template, System.Random rng, int index) {
+            foreach (var side in ((BoardSide[])Enum.GetValues(typeof(BoardSide))).OrderBy(_ => rng.Next())) {
+                bool horizontal = side == BoardSide.Top || side == BoardSide.Bottom;
+                int edge = horizontal ? g.cols : g.rows;
+                int length = DoorWidth(g, color, horizontal);
+                var taken = new bool[edge];
+                foreach (var d in g.doors.Where(d => d.side == side)) {
+                    for (int k = d.start; k < d.start + d.length && k < edge; k++) taken[k] = true;
+                }
+                var starts = Enumerable.Range(0, Mathf.Max(0, edge - length + 1))
+                                       .Where(st => Enumerable.Range(st, length).All(k => !taken[k]))
+                                       .ToList();
+                if (starts.Count == 0) continue;
+                g.doors.Insert(Mathf.Clamp(index, 0, g.doors.Count), new DoorData {
+                    side = side, start = starts[rng.Next(starts.Count)], length = length, color = color,
+                    exitsToUnlock = template?.exitsToUnlock ?? 0, keyId = template?.keyId ?? 0,
+                });
+                return true;
+            }
+            return false;
         }
 
         static List<Vector2Int> CellsOf(GeneratedLevel g, int id) {
@@ -438,7 +506,11 @@ namespace Assets.Script.LevelFolder.Editor {
                 id = b.id, color = b.color,
                 features = b.features.Select(CopyFeature).ToList(),
             }).ToList(),
-            doors = g.doors.Select(d => new DoorData { side = d.side, start = d.start, length = d.length, color = d.color }).ToList(),
+            doors = g.doors.Select(CopyDoor).ToList(),
+        };
+
+        static DoorData CopyDoor(DoorData d) => new DoorData {
+            side = d.side, start = d.start, length = d.length, color = d.color, exitsToUnlock = d.exitsToUnlock, keyId = d.keyId,
         };
 
         static BlockFeatureData CopyFeature(BlockFeatureData feature) {
@@ -511,7 +583,7 @@ namespace Assets.Script.LevelFolder.Editor {
             for (int i = 0; i < f.locked; i++) {
                 int b = Take();
                 if (b < 0) break;
-                blocks[b].features.Add(new LockFeatureData { movesToUnlock = RandomRange(rng, f.lockMovesMin, f.lockMovesMax) });
+                blocks[b].features.Add(new LockFeatureData { exitsToUnlock = LockExits(blocks.Length, f, rng) });
             }
             for (int i = 0; i < f.covered; i++) {
                 int b = Take();
@@ -546,20 +618,34 @@ namespace Assets.Script.LevelFolder.Editor {
                 if (!placed) return null;
             }
 
-            return new GeneratedLevel {
+            var level = new GeneratedLevel {
                 rows = rows, cols = cols, tiles = tiles, blockMap = blockMap, blocks = blocks.ToList(), doors = doors,
             };
+
+            // Locked doors and key doors on distinct doors; FitKeys hands each key door its key block.
+            var doorOrder = doors.OrderBy(_ => rng.Next()).ToList();
+            foreach (var door in doorOrder.Take(f.lockedDoors)) door.exitsToUnlock = DoorExits(level, f, rng);
+            int keyId = 1;
+            foreach (var door in doorOrder.Skip(f.lockedDoors).Take(f.keyDoors)) door.keyId = keyId++;
+            return FitKeys(level, rng) ? level : null;
         }
 
+        // A lock can't wait for more exits than there are other blocks.
+        static int LockExits(int blockCount, GeneratedFeatures f, System.Random rng) =>
+            Mathf.Clamp(RandomRange(rng, f.lockExitsMin, f.lockExitsMax), 1, Mathf.Max(1, blockCount - 1));
+
         // Cheap filter before the full search: with only the walls around, can each block reach its door(s)?
-        // Lock and Cover are left out here: alone, no other move would ever tick them.
+        // Lock, Cover and locked doors are left out here: alone, nothing else would ever open them.
         // A board failing this can't be solved, and rating it fully is what costs the most time.
         static bool EveryBlockCanLeaveAlone(GeneratedLevel level) {
             foreach (var block in level.blocks) {
                 var solo = new BlockData { id = block.id, color = block.color };
                 solo.features.AddRange(block.features.OfType<StackFeatureData>());
                 var map = level.blockMap.Select(v => v == block.id ? v : 0).ToArray();
-                var solver = new SolverLevel(level.rows, level.cols, level.tiles, map, new List<BlockData> { solo }, level.doors);
+                // Doors count as open here: alone, nothing else would ever leave to open them.
+                var openDoors = level.doors.Select(CopyDoor).ToList();
+                foreach (var door in openDoors) { door.exitsToUnlock = 0; door.keyId = 0; }
+                var solver = new SolverLevel(level.rows, level.cols, level.tiles, map, new List<BlockData> { solo }, openDoors);
                 if (!LevelEvaluator.Evaluate(solver, "solo", new DifficultyWeights(), 5000).solvable) return false;
             }
             return true;

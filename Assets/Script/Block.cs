@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using Assets.Script.Core;
 using Assets.Script.Features;
+using Assets.Script.Helper;
 using Assets.Script.LevelFolder;
 using UnityEngine;
 
@@ -66,6 +67,21 @@ namespace Assets.Script {
 
             cellVisuals.Clear();
             cellVisuals.AddRange(cellObjects);
+        }
+
+        // Height of the top of the block's cells above its pivot, so feature visuals can sit on it
+        // whatever cell prefab is used. Falls back to the placeholder cube's height.
+        public float CellTop {
+            get {
+                float top = float.MinValue;
+                foreach ( var visual in cellVisuals ) {
+                    if ( visual == null ) continue;
+                    foreach ( var renderer in visual.GetComponentsInChildren<Renderer>() ) {
+                        top = Mathf.Max(top, renderer.bounds.max.y);
+                    }
+                }
+                return top == float.MinValue ? 0.6f : top - transform.position.y;
+            }
         }
 
         public void SetAnchor( Vector2Int anchor ) {
