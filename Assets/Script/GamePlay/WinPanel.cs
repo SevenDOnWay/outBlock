@@ -30,10 +30,10 @@ namespace Assets.Script.GamePlay {
             menuButton.onClick.RemoveListener(OnMenuClicked);
         }
 
-        public void Show( bool hasNextLevel ) {
+        public void Show( bool hasNextLevel, int levelNumber = -1) {
             // Out of levels, the same button starts over from level 1.
             if ( continueLabel != null ) continueLabel.text = hasNextLevel ? "Continue" : "Play Again Level 1";
-            if ( titleLabel != null && defaultTitle != null ) titleLabel.text = defaultTitle;
+            if ( titleLabel != null ) titleLabel.text = levelNumber >= 1 ? $"Level {levelNumber} Win!" : "Level Cleared!";
             root.SetActive(true);
         }
 
